@@ -205,6 +205,53 @@ fn incremental_edits_are_independent_of_block_size() {
 }
 
 #[test]
+fn reported_edits_describe_the_transition_in_source_coordinates() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let data: Vec<u8> = (0..10003).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&source, &data).unwrap();
+    let mut params = SeededParameters::new(
+        dir.path().join("edited"),
+        data.len(),
+        DatasetKind::Incremental {
+            source,
+            edit_percentage: 10,
+        },
+    );
+    params.edit_count = 20;
+    params.block_size = 13;
+    let generator = SeededGenerator::new(42);
+    let (dataset, edits) = generator.generate_with_edits(params.clone()).unwrap();
+    let output = std::fs::read(dataset.path).unwrap();
+    assert_eq!(edits.len(), params.edit_count);
+    assert!(edits.iter().any(|e| e.removed == 0));
+    assert!(edits.iter().any(|e| e.inserted == 0));
+    assert!(edits.iter().any(|e| e.removed == e.inserted));
+
+    let mut old = 0;
+    let mut new = 0;
+    for edit in edits {
+        let unchanged = edit.offset - old;
+        assert_eq!(&data[old..edit.offset], &output[new..new + unchanged]);
+        new += unchanged;
+        assert_eq!(edit.removed.max(edit.inserted), 50);
+        if edit.removed == edit.inserted {
+            assert_ne!(
+                &data[edit.offset..edit.offset + edit.removed],
+                &output[new..new + edit.inserted]
+            );
+        }
+        old = edit.offset + edit.removed;
+        new += edit.inserted;
+    }
+    assert_eq!(&data[old..], &output[new..]);
+
+    params.path = dir.path().join("plain");
+    let plain = generator.generate(params).unwrap();
+    assert_eq!(std::fs::read(plain.path).unwrap(), output);
+}
+
+#[test]
 fn invalid_parameters_and_short_sources_do_not_create_output() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("output");

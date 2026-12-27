@@ -143,12 +143,14 @@ impl SeededGenerator {
         }
         writer.flush()
     }
-}
 
-impl DatasetGenerator for SeededGenerator {
-    type Parameters = SeededParameters;
-
-    fn generate(&self, params: Self::Parameters) -> io::Result<Dataset> {
+    /// Return the dataset and the ordered, non-overlapping edits to its source prefix.
+    /// Random and repetitive inputs have no edits. Block duplication is a separate
+    /// transformation: set `dedup_percentage` to zero to track all changes to the source.
+    pub fn generate_with_edits(
+        &self,
+        params: SeededParameters,
+    ) -> io::Result<(Dataset, Vec<Edit>)> {
         if params.block_size == 0 || params.dedup_percentage > 100 {
             return Err(invalid(
                 "block_size must be positive and dedup_percentage in 0..=100",
@@ -195,7 +197,15 @@ impl DatasetGenerator for SeededGenerator {
             let _ = std::fs::remove_file(&params.path);
             return Err(error);
         }
-        Dataset::new(path, name)
+        Ok((Dataset::new(path, name)?, edits))
+    }
+}
+
+impl DatasetGenerator for SeededGenerator {
+    type Parameters = SeededParameters;
+
+    fn generate(&self, params: Self::Parameters) -> io::Result<Dataset> {
+        self.generate_with_edits(params).map(|(dataset, _)| dataset)
     }
 }
 
@@ -203,17 +213,15 @@ fn percentage(value: usize, percent: u8) -> usize {
     value / 100 * usize::from(percent) + value % 100 * usize::from(percent) / 100
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditKind {
-    Insert,
-    Delete,
-    Replace,
-}
-
-struct Edit {
-    offset: usize,
-    length: usize,
-    kind: EditKind,
+/// A single edit in byte coordinates of the original source prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edit {
+    /// Start of the edit, before any shifts caused by preceding edits.
+    pub offset: usize,
+    /// Number of source bytes removed (zero for insertions).
+    pub removed: usize,
+    /// Number of new bytes written (zero for deletions, equal to removed for replacements).
+    pub inserted: usize,
 }
 
 fn plan_edits(size: usize, percent: u8, count: usize, seed: u64) -> io::Result<Vec<Edit>> {
@@ -233,15 +241,15 @@ fn plan_edits(size: usize, percent: u8, count: usize, seed: u64) -> io::Result<V
         let end = start + size / count + usize::from(i < size % count);
         let length = budget / count + usize::from(i < budget % count);
         let offset = rng.random_range(start..=end - length);
-        let kind = match rng.random_range(0..3) {
-            0 => EditKind::Insert,
-            1 => EditKind::Delete,
-            _ => EditKind::Replace,
+        let (removed, inserted) = match rng.random_range(0..3) {
+            0 => (0, length),
+            1 => (length, 0),
+            _ => (length, length),
         };
         edits.push(Edit {
             offset,
-            length,
-            kind,
+            removed,
+            inserted,
         });
         start = end;
     }
@@ -264,24 +272,21 @@ fn write_edited_block(
         }
         let start = edit.offset.saturating_sub(source_offset);
         writer.write_all(&block[cursor..start])?;
-        let end = (edit.offset + edit.length - source_offset).min(len);
-        match edit.kind {
-            EditKind::Insert => {
-                for _ in 0..edit.length {
-                    writer.write_all(&[rng.random()])?;
-                }
-                cursor = start;
+        let edit_end = edit.offset + edit.removed;
+        let end = (edit_end - source_offset).min(len);
+        if edit.removed == 0 {
+            for _ in 0..edit.inserted {
+                writer.write_all(&[rng.random()])?;
             }
-            EditKind::Delete => cursor = end,
-            EditKind::Replace => {
-                for byte in &mut block[start..end] {
-                    *byte = byte.wrapping_add(rng.random_range(1..=255));
-                }
-                writer.write_all(&block[start..end])?;
-                cursor = end;
+        } else if edit.inserted > 0 {
+            // Replacements preserve length, even when split across blocks.
+            for byte in &mut block[start..end] {
+                *byte = byte.wrapping_add(rng.random_range(1..=255));
             }
+            writer.write_all(&block[start..end])?;
         }
-        if edit.kind != EditKind::Insert && edit.offset + edit.length > source_offset + len {
+        cursor = end;
+        if edit_end > source_offset + len {
             break;
         }
         *pending = &pending[1..];
