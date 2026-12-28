@@ -52,12 +52,12 @@ use crate::{Chunk, Chunker};
 ///
 /// TODO(2): pick the constructor shape after the chunker config rule:
 ///   `new(sizes: ChunkerConfig) -> Self` — the chunk sizes are the only
-///   parameters (as in this template); `ChunkerConfig` guarantees
-///   `0 < min <= avg <= max` on construction and deserialization, so the
-///   constructor just stores it;
+///   parameters (as in this template and in `GearChunker` of PR #36);
+///   `ChunkerConfig` guarantees `0 < min <= avg <= max` on construction and
+///   deserialization, so the constructor just stores it;
 ///   if the algorithm has parameters of its own, give it its own config
 ///   struct with a `sizes: ChunkerConfig` field and validate only the
-///   algorithm's own fields there, as `QuickCdcConfig` and `GearConfig` do.
+///   algorithm's own fields there, as `QuickCdcConfig` does.
 /// TODO(3): implement `Default` with the paper's recommended parameters.
 /// TODO(4): store the algorithm state as fields (rolling hash, window,
 ///   masks, ...). Remember `chunk_data` takes `&mut self` — state may carry
