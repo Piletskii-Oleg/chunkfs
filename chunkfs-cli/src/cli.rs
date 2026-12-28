@@ -197,7 +197,7 @@ enum Commands {
         adjustment: Option<usize>,
     },
 
-    /// Calculate dedup ratio
+    /// Calculate dedup ratio, appending the result to dedup-ratio.csv in the report path
     DedupRatio {
         /// Path to dataset to test on
         #[arg(long)]
@@ -346,7 +346,7 @@ impl Cli {
                 let dataset = Dataset::new(dataset_path, dataset_name)?;
 
                 let measurement = fixture.measure(&dataset, chunker)?;
-                measurement.write_to_csv(&args.report_path)?
+                measurement.write_to_csv(args.report_path.join("dedup-ratio.csv"))?
             }
 
             Commands::RunConfig => println!("should choose another command"),

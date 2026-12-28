@@ -149,7 +149,7 @@ Usage: chunkfscli [OPTIONS] --database <DATABASE> --hasher <HASHER> --chunker <C
 
 Commands:
   measure      Conduct some amount of measurements
-  dedup-ratio  Calculate dedup ratio
+  dedup-ratio  Calculate dedup ratio, appending the result to dedup-ratio.csv in the report path
   run-config   Run a configuration from file
   help         Print this message or the help of the given subcommand(s)
 
@@ -162,7 +162,7 @@ Options:
       --min <MIN_CHUNK_SIZE>       Minimum chunk size (in KB)
       --avg <AVG_CHUNK_SIZE>       Average chunk size (in KB)
       --max <MAX_CHUNK_SIZE>       Maximum chunk size (in KB)
-      --report-path <REPORT_PATH>  Path where report should be saved in .csv format
+      --report-path <REPORT_PATH>  Path to folder where report should be saved
   -h, --help                       Print help
   -V, --version                    Print version
 
@@ -177,7 +177,8 @@ It supports two modes:
 * Reading configuration from console input
   * All parameters must be provided except `--config`
 
-It saves each run result to the `csv` file specified by `report-path` parameter, collecting the following metrics:
+It saves each run result to a `csv` file in the directory given by the `report-path` parameter: `measure` appends to
+`report.csv`, `dedup-ratio` appends to `dedup-ratio.csv`. Each row has the following metrics:
 * Deduplication ratio
 * Throughput of the chunker and hasher, of the file system; time taken
 * Average chunk size
