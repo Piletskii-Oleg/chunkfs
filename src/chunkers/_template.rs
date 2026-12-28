@@ -2,9 +2,13 @@
 //!
 //! Copy this file to `src/chunkers/<name>.rs` (e.g. `gear.rs`), rename
 //! `TemplateChunker` to `<Name>Chunker`, follow the `TODO` markers and delete
-//! them once the step is done. A real chunker built from this template is
-//! `src/chunkers/gear.rs` (Gear CDC, Xia et al., 2014), added in PR #36
-//! (issue #20).
+//! them once the step is done. Then wire the module up in
+//! `src/chunkers/mod.rs`: add `mod <name>;` and `pub use
+//! <Name>Chunker;` — **without** any `#[cfg(test)]` gate (that gate keeps
+//! only this template itself out of release builds). Until the module is
+//! wired up it is not compiled at all, so its errors stay invisible.
+//! A real chunker built from this template is `src/chunkers/gear.rs`
+//! (Gear CDC, Xia et al., 2014), added in PR #36 (issue #20).
 //!
 //! # Pitfalls (read before implementing!)
 //!
@@ -14,11 +18,14 @@
 //!    segments.
 //! 2. **Tail of the data.** If the end of `data` is reached before a boundary
 //!    condition fires, the remaining bytes must be returned as a chunk that
-//!    ends exactly at `data.len()`. `StorageWriter::write`
-//!    (`src/system/storage.rs`) keeps the last chunk of every call as `rest`
-//!    and prepends it to the next segment, so the tail is re-chunked together
-//!    with the next call; returning a shorter "rest" — or dropping the tail —
-//!    would silently lose bytes at the segment border.
+//!    ends exactly at `data.len()`. If instead no boundary fires within `max`
+//!    bytes, cut at `offset + max` (saturating, capped at `data.len()`):
+//!    ending the chunk at `data.len()` there would stretch it past `max`.
+//!    `StorageWriter::write` (`src/system/storage.rs`) keeps the last chunk
+//!    of every call as `rest` and prepends it to the next segment, so the
+//!    tail is re-chunked together with the next call; returning a shorter
+//!    "rest" — or dropping the tail — would silently lose bytes at the
+//!    segment border.
 //! 3. **SEG_SIZE invariant.** `chunk_data` is called with `rest + segment`:
 //!    `segment` is up to SEG_SIZE (1 MB) of fresh data, `rest` is the previous
 //!    call's last chunk, so the buffer **may exceed 1 MB**. Every call starts
@@ -107,7 +114,12 @@ impl Chunker for TemplateChunker {
         //   let mut offset = 0;
         //   while offset < data.len() {
         //       let boundary = /* find next boundary in (offset + min .. offset + max) */;
-        //       let end = boundary.unwrap_or(data.len()); // pitfall 2: tail
+        //       // pitfall 2: with no boundary within `max` bytes, cut at
+        //       // `offset + max` (saturating, then capped at `data.len()`) —
+        //       // NOT at `data.len()`, which would stretch the chunk past
+        //       // `max`. The bare `data.len()` end is only for the true
+        //       // tail, shorter than `max`.
+        //       let end = boundary.unwrap_or(offset.saturating_add(max).min(data.len()));
         //       chunks.push(Chunk::new(offset, end - offset));
         //       offset = end;
         //   }
@@ -125,8 +137,9 @@ impl Chunker for TemplateChunker {
         let _ = self.sizes; // TODO: use `sizes.min()` / `sizes.max()` in the loop
         let _ = &self._state; // TODO: use the algorithm state
 
-        // TODO(5a) delete this placeholder and the test module below once
-        // the real implementation is in place.
+        // TODO(5a) delete this placeholder once the real implementation is
+        // in place. The test module below stays: see its header comment for
+        // what to do with the tests.
         chunks.push(Chunk::new(0, data.len()));
         chunks
     }
@@ -179,6 +192,10 @@ mod tests {
         // NOTE: keep the input at most `max` bytes: the placeholder below
         // returns the whole buffer as ONE chunk, so a longer input would
         // fail this test before the real algorithm is implemented.
+        // NOTE: after the placeholder is replaced, enlarge the input well
+        // past `max` (e.g. 1 MiB of random data from a fixed seed): with
+        // 8_192 bytes == `max` no chunk can exceed the input length, so the
+        // max-cut path of the real algorithm is never exercised here.
         let data: Vec<u8> = (0..=255u8).cycle().take(8_192).collect();
         let mut chunker = TemplateChunker::default();
         let chunks = chunker.chunk_data(&data, Vec::new());
