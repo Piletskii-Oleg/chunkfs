@@ -3,7 +3,8 @@
 //! Copy this file to `src/chunkers/<name>.rs` (e.g. `gear.rs`), rename
 //! `TemplateChunker` to `<Name>Chunker`, follow the `TODO` markers and delete
 //! them once the step is done. A real chunker built from this template is
-//! `src/chunkers/gear.rs` (Gear CDC, Xia et al., 2014).
+//! `src/chunkers/gear.rs` (Gear CDC, Xia et al., 2014), added in PR #36
+//! (issue #20).
 //!
 //! # Pitfalls (read before implementing!)
 //!
@@ -13,21 +14,24 @@
 //!    segments.
 //! 2. **Tail of the data.** If the end of `data` is reached before a boundary
 //!    condition fires, the remaining bytes must be returned as a chunk that
-//!    ends exactly at `data.len()` (a chunk, not a "rest": chunkfs feeds the
-//!    chunker one SEG_SIZE (1 MB) segment at a time and treats every output
-//!    chunk as final — see `StorageWriter::write` in
-//!    `src/system/storage.rs`). A "rest" would silently drop data when the
-//!    next segment starts with the chunker state reset to a new boundary.
-//! 3. **SEG_SIZE invariant.** `chunk_data` is called once per 1 MB segment
-//!    (the last segment may be shorter). Every segment starts a fresh chunk
-//!    at its own offset 0: chunk offsets are **relative to the segment**, and
-//!    `Chunk::range()` of neighbouring chunks must tile the segment
-//!    completely without gaps or overlaps. Chunking a 2 MB buffer in two
-//!    1 MB calls must cover exactly the same bytes (a chunk may be split at
-//!    the segment border — that is expected and fine for dedup stats, but
-//!    never drop or duplicate bytes).
+//!    ends exactly at `data.len()`. `StorageWriter::write`
+//!    (`src/system/storage.rs`) keeps the last chunk of every call as `rest`
+//!    and prepends it to the next segment, so the tail is re-chunked together
+//!    with the next call; returning a shorter "rest" — or dropping the tail —
+//!    would silently lose bytes at the segment border.
+//! 3. **SEG_SIZE invariant.** `chunk_data` is called with `rest + segment`:
+//!    `segment` is up to SEG_SIZE (1 MB) of fresh data, `rest` is the previous
+//!    call's last chunk, so the buffer **may exceed 1 MB**. Every call starts
+//!    a fresh chunk at its own offset 0: chunk offsets are **relative to the
+//!    passed buffer**, and `Chunk::range()` of neighbouring chunks must tile
+//!    the buffer completely without gaps or overlaps. The last chunk of a
+//!    call is provisional — storage re-cuts it together with the next
+//!    segment — so feeding a file in segment-sized calls with the tail
+//!    carried over must cover every byte exactly once (never drop or
+//!    duplicate bytes).
 //! 4. **`estimate_chunk_count` must not panic** for any input, including an
-//!    empty slice (integer division by a `min` of 0 is UB; `ChunkerConfig`
+//!    empty slice (integer division by a `min` of 0 panics — division by zero
+//!    in Rust is a defined panic, not undefined behaviour; `ChunkerConfig`
 //!    rules out a zero `min`). Pre-allocating slightly more than needed is
 //!    fine.
 //! 5. **Do not clear the given `empty` vector** — write into it (it is usually
@@ -58,7 +62,8 @@ use crate::{Chunk, Chunker};
 /// TODO(4): store the algorithm state as fields (rolling hash, window,
 ///   masks, ...). Remember `chunk_data` takes `&mut self` — state may carry
 ///   over between calls, so reset per-buffer state at the start of
-///   `chunk_data` (each segment is independent, see pitfall 3).
+///   `chunk_data` (each call is independent: the caller re-feeds the
+///   provisional tail as part of the next buffer, see pitfall 3).
 pub struct TemplateChunker {
     /// TODO: chunk size limits, valid by construction.
     sizes: ChunkerConfig,
@@ -211,19 +216,33 @@ mod tests {
     }
 
     #[test]
-    fn segmentation_by_seg_size_covers_same_bytes() {
-        // pitfall 3: 2 MB in two 1 MB calls cover the same 2 MB
-        let data: Vec<u8> = (0..=255u8).cycle().take(2 * crate::MB).collect();
+    fn storage_style_feed_covers_every_byte_exactly_once() {
+        // pitfall 3, the way `StorageWriter::write` really calls the chunker:
+        // every call gets `rest + segment`, the last chunk of every call is
+        // kept as the next `rest` and re-cut with the next segment. Every
+        // byte must end up in exactly one committed chunk (or the final
+        // rest) — never dropped, never counted twice.
+        let data: Vec<u8> = (0..=255u8).cycle().take(2 * crate::MB + 123).collect();
         let mut chunker = TemplateChunker::default();
-        let whole = chunker.chunk_data(&data, Vec::new());
+        let mut rest: Vec<u8> = Vec::new();
+        let mut committed = 0;
+        for segment in data.chunks(crate::MB) {
+            let mut buffer = rest;
+            buffer.extend_from_slice(segment);
 
-        let mut chunker = TemplateChunker::default();
-        let mut seg1 = chunker.chunk_data(&data[..crate::MB], Vec::new());
-        let seg2 = chunker.chunk_data(&data[crate::MB..], Vec::new());
-        seg1.extend(seg2);
+            let mut chunks = chunker.chunk_data(&buffer, Vec::new());
+            let mut expected_offset = 0;
+            for chunk in &chunks {
+                assert_eq!(chunk.offset(), expected_offset, "gap or overlap");
+                expected_offset += chunk.length();
+            }
+            assert_eq!(expected_offset, buffer.len(), "buffer not tiled");
 
-        let cover = |chunks: &[Chunk]| -> usize { chunks.iter().map(|c| c.length()).sum() };
-        assert_eq!(cover(&whole), cover(&seg1));
-        assert_eq!(cover(&whole), data.len());
+            let tail = chunks.pop().expect("non-empty buffer yields chunks");
+            committed += chunks.iter().map(|chunk| chunk.length()).sum::<usize>();
+            rest = buffer[tail.range()].to_vec();
+        }
+        committed += rest.len();
+        assert_eq!(committed, data.len(), "bytes dropped or duplicated");
     }
 }
