@@ -38,12 +38,12 @@ impl QuickCdcConfig {
     pub fn validate(&self) -> Result<(), QuickCdcConfigError> {
         let invalid = |message| Err(QuickCdcConfigError(message));
         if self.skip_bytes > self.sizes.min() {
-            return invalid("skip_bytes must not exceed min_size");
+            return invalid("skip_bytes must not exceed sizes.min");
         }
         if !(1..=8).contains(&self.feature_bytes)
             || usize::from(self.feature_bytes) > self.sizes.min()
         {
-            return invalid("feature_bytes must be in 1..=8 and not exceed min_size");
+            return invalid("feature_bytes must be in 1..=8 and not exceed sizes.min");
         }
         if self.index_capacity == 0 {
             return invalid("index_capacity must be positive");
