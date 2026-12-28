@@ -1,4 +1,5 @@
 pub mod generator;
+pub mod incremental;
 mod report;
 
 use std::collections::HashMap;
