@@ -3,19 +3,21 @@
 //! Copy this file to `src/chunkers/<name>.rs` (e.g. `gear.rs`), rename
 //! `TemplateChunker` to `<Name>Chunker`, follow the `TODO` markers and delete
 //! them once the step is done. Then wire the module up in
-//! `src/chunkers/mod.rs`: add `mod <name>;` and `pub use
-//! <Name>Chunker;` — **without** any `#[cfg(test)]` gate (that gate keeps
-//! only this template itself out of release builds). Until the module is
-//! wired up it is not compiled at all, so its errors stay invisible.
+//! `src/chunkers/mod.rs`: add `mod <name>;` and
+//! `pub use <name>::<Name>Chunker;` — **without** any `#[cfg(test)]` gate
+//! (that gate keeps only this template itself out of release builds).
+//! Until the module is wired up it is not compiled at all, so its errors
+//! stay invisible.
 //! A real chunker built from this template is `src/chunkers/gear.rs`
 //! (Gear CDC, Xia et al., 2014), added in PR #36 (issue #20).
 //!
 //! # Pitfalls (read before implementing!)
 //!
 //! 1. **Empty buffer.** `chunk_data(&[], empty)` must return an *empty* vector
-//!    (or the given `empty` vector unchanged). Returning a chunk with length 0,
-//!    or panicking on `data.first()`, breaks `StorageWriter::write` for empty
-//!    segments.
+//!    (or the given `empty` vector unchanged) — that is the `Chunker`
+//!    contract: empty input yields no chunks. A chunk with length 0 does not
+//!    break `StorageWriter::write` (storage would carry it as `rest`), but a
+//!    panic on `data.first()` crashes the same call path.
 //! 2. **Tail of the data.** If the end of `data` is reached before a boundary
 //!    condition fires, the remaining bytes must be returned as a chunk that
 //!    ends exactly at `data.len()`. If instead no boundary fires within `max`
@@ -111,9 +113,13 @@ impl Chunker for TemplateChunker {
         //   if data.is_empty() {
         //       return chunks;                    // pitfall 1: empty buffer
         //   }
+        //   let (min, max) = (self.sizes.min(), self.sizes.max());
         //   let mut offset = 0;
         //   while offset < data.len() {
-        //       let boundary = /* find next boundary in (offset + min .. offset + max) */;
+        //       // the scan range is capped at `data.len()`: indexing it
+        //       // must not run past the buffer on the true tail
+        //       let scan = offset + min .. offset.saturating_add(max).min(data.len());
+        //       let boundary = /* find the next boundary in `scan` */;
         //       // pitfall 2: with no boundary within `max` bytes, cut at
         //       // `offset + max` (saturating, then capped at `data.len()`) —
         //       // NOT at `data.len()`, which would stretch the chunk past
@@ -153,6 +159,15 @@ impl Chunker for TemplateChunker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::{RngCore, SeedableRng};
+
+    /// Deterministic test data from a seeded RNG (same helper as in
+    /// `gear.rs`).
+    fn random(len: usize, seed: u64) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        rand::rngs::StdRng::seed_from_u64(seed).fill_bytes(&mut bytes);
+        bytes
+    }
 
     /// Template tests: copy them along with the module and adjust to the
     /// algorithm. They encode the pitfalls above as executable checks.
@@ -224,25 +239,37 @@ mod tests {
 
     #[test]
     fn estimate_chunk_count_never_panics_and_is_sane() {
-        // pitfall 4
+        // pitfall 4. The lower bound `est >= data.len() / max` is only
+        // meaningful on an input longer than `max`: with the default
+        // `max` of 8 KiB every input below 8_192 bytes makes the division
+        // zero and the check vacuous, so feed a seeded-random input well
+        // past `max` alongside the small ones.
         let chunker = TemplateChunker::default();
-        for data in [&[] as &[u8], &[1u8], &[1u8; 5000]] {
+        let big = random(crate::MB, 12);
+        for data in [&[] as &[u8], &[1u8], &[1u8; 5000], big.as_slice()] {
             let est = chunker.estimate_chunk_count(data);
             assert!(est >= data.len() / chunker.sizes.max());
         }
     }
 
     #[test]
-    fn storage_style_feed_covers_every_byte_exactly_once() {
+    fn storage_style_feed_matches_the_whole_buffer_chunking() {
         // pitfall 3, the way `StorageWriter::write` really calls the chunker:
         // every call gets `rest + segment`, the last chunk of every call is
-        // kept as the next `rest` and re-cut with the next segment. Every
-        // byte must end up in exactly one committed chunk (or the final
-        // rest) — never dropped, never counted twice.
-        let data: Vec<u8> = (0..=255u8).cycle().take(2 * crate::MB + 123).collect();
+        // kept as the next `rest` and re-cut with the next segment. Seeded
+        // random data, because every chunker must behave identically on it.
+        //
+        // The committed chunk lengths together with the final rest must
+        // equal the lengths of the whole buffer cut by a NEW chunker: a
+        // chunker that keeps hash state across `chunk_data` calls shifts
+        // the boundaries, and only this comparison catches it — coverage
+        // checks stay green. And every byte must still end up in exactly
+        // one committed chunk (or the final rest) — never dropped, never
+        // counted twice.
+        let data = random(2 * crate::MB + 123, 9);
         let mut chunker = TemplateChunker::default();
         let mut rest: Vec<u8> = Vec::new();
-        let mut committed = 0;
+        let mut lengths: Vec<usize> = Vec::new();
         for segment in data.chunks(crate::MB) {
             let mut buffer = rest;
             buffer.extend_from_slice(segment);
@@ -256,10 +283,22 @@ mod tests {
             assert_eq!(expected_offset, buffer.len(), "buffer not tiled");
 
             let tail = chunks.pop().expect("non-empty buffer yields chunks");
-            committed += chunks.iter().map(|chunk| chunk.length()).sum::<usize>();
+            lengths.extend(chunks.iter().map(|chunk| chunk.length()));
             rest = buffer[tail.range()].to_vec();
         }
-        committed += rest.len();
-        assert_eq!(committed, data.len(), "bytes dropped or duplicated");
+        lengths.push(rest.len());
+
+        let covered: usize = lengths.iter().sum();
+        assert_eq!(covered, data.len(), "bytes dropped or duplicated");
+
+        let whole: Vec<usize> = TemplateChunker::default()
+            .chunk_data(&data, Vec::new())
+            .iter()
+            .map(|chunk| chunk.length())
+            .collect();
+        assert_eq!(
+            lengths, whole,
+            "segmented feed must reproduce the whole-buffer chunking"
+        );
     }
 }
