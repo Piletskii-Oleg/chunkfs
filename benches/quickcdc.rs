@@ -1,5 +1,7 @@
 use chunkfs::bench::generator::{DatasetGenerator, DatasetKind, SeededGenerator, SeededParameters};
-use chunkfs::chunkers::{FastChunker, QuickCdcConfig, QuickChunker, RabinChunker, SizeParams};
+use chunkfs::chunkers::{
+    ChunkerConfig, FastChunker, QuickCdcConfig, QuickChunker, RabinChunker, SizeParams,
+};
 use chunkfs::{Chunker, MB};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 
@@ -47,6 +49,7 @@ fn compare(c: &mut Criterion) {
         gear::GearReference::new(sizes)
     });
     bench(&mut group, "QuickCDC", &data, || {
+        let sizes = ChunkerConfig::try_from(sizes).unwrap();
         QuickChunker::new(QuickCdcConfig::new(sizes)).unwrap()
     });
     group.finish();

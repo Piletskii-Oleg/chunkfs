@@ -1,5 +1,7 @@
 pub use cdc_chunkers::SizeParams;
 
+pub use config::{ChunkerConfig, ChunkerConfigError};
+
 pub use fast::FastChunker;
 pub use fixed_size::FSChunker;
 pub use leap::LeapChunker;
@@ -9,6 +11,7 @@ pub use seq::SeqChunker;
 pub use supercdc::SuperChunker;
 pub use ultra::UltraChunker;
 
+mod config;
 mod fast;
 mod fixed_size;
 mod leap;

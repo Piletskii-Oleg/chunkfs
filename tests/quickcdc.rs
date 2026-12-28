@@ -1,15 +1,15 @@
 #![cfg(feature = "chunkers")]
 
-use chunkfs::chunkers::{QuickCdcConfig, QuickChunker, SizeParams};
+use chunkfs::chunkers::{ChunkerConfig, QuickCdcConfig, QuickChunker};
 use chunkfs::{Chunk, Chunker};
 use rand::{RngCore, SeedableRng};
 
+fn sizes(min: usize, avg: usize, max: usize) -> ChunkerConfig {
+    ChunkerConfig::new(min, avg, max).unwrap()
+}
+
 fn config() -> QuickCdcConfig {
-    QuickCdcConfig::new(SizeParams {
-        min: 64,
-        avg: 256,
-        max: 1024,
-    })
+    QuickCdcConfig::new(sizes(64, 256, 1024))
 }
 
 fn random(size: usize, seed: u64) -> Vec<u8> {
@@ -23,9 +23,9 @@ fn assert_coverage(data: &[u8], chunks: &[Chunk], cfg: &QuickCdcConfig) {
     for (index, chunk) in chunks.iter().enumerate() {
         assert_eq!(chunk.offset(), offset);
         assert!(chunk.length() > 0);
-        assert!(chunk.length() <= cfg.max_size);
+        assert!(chunk.length() <= cfg.sizes.max());
         if index + 1 < chunks.len() {
-            assert!(chunk.length() >= cfg.min_size);
+            assert!(chunk.length() >= cfg.sizes.min());
         }
         offset += chunk.length();
     }
@@ -34,13 +34,13 @@ fn assert_coverage(data: &[u8], chunks: &[Chunk], cfg: &QuickCdcConfig) {
 
 fn reference(data: &[u8], cfg: &QuickCdcConfig) -> Vec<Chunk> {
     const POLY: u64 = 0x3da3358b4dc173;
-    let bits = usize::BITS - (cfg.avg_size - 1).leading_zeros();
+    let bits = usize::BITS - (cfg.sizes.avg() - 1).leading_zeros();
     let mut result = Vec::new();
     let mut offset = 0;
     while offset < data.len() {
-        let limit = cfg.max_size.min(data.len() - offset);
+        let limit = cfg.sizes.max().min(data.len() - offset);
         let mut cut = limit;
-        for len in cfg.min_size..=limit {
+        for len in cfg.sizes.min()..=limit {
             let mut fp = 0u64;
             for &byte in &data[(offset + len).saturating_sub(48).max(offset)..offset + len] {
                 for bit in (0..8).rev() {
@@ -50,7 +50,7 @@ fn reference(data: &[u8], cfg: &QuickCdcConfig) -> Vec<Chunk> {
                     }
                 }
             }
-            let mask_bits = if len <= cfg.avg_size {
+            let mask_bits = if len <= cfg.sizes.avg() {
                 bits + u32::from(cfg.normalization_bits)
             } else {
                 bits.saturating_sub(u32::from(cfg.normalization_bits))
@@ -88,7 +88,7 @@ fn minimum_skipping_preserves_the_reference_boundaries() {
     for min in [3, 32, 48, 64, 256] {
         let data = random(8192, min as u64);
         let mut cfg = config();
-        cfg.min_size = min;
+        cfg.sizes = sizes(min, 256, 1024);
         cfg.skip_bytes = min;
         cfg.duplicate_jumps = false;
         let expected = reference(&data, &cfg);
@@ -124,9 +124,7 @@ fn all_inputs_are_covered_and_only_final_tails_may_be_smaller_than_minimum() {
 #[test]
 fn learned_front_and_end_features_skip_repeated_chunks_and_history_is_bounded() {
     let mut cfg = config();
-    cfg.min_size = 128;
-    cfg.avg_size = 128;
-    cfg.max_size = 128;
+    cfg.sizes = sizes(128, 128, 128);
     cfg.skip_bytes = 128;
     let data = random(128, 10).repeat(8);
     let mut chunker = QuickChunker::new(cfg.clone()).unwrap();
@@ -151,11 +149,7 @@ fn learned_front_and_end_features_skip_repeated_chunks_and_history_is_bounded() 
 #[test]
 fn tiny_valid_sizes_and_short_inputs_do_not_require_three_byte_features() {
     for min in [1, 2] {
-        let cfg = QuickCdcConfig::new(SizeParams {
-            min,
-            avg: min * 2,
-            max: min * 4,
-        });
+        let cfg = QuickCdcConfig::new(sizes(min, min * 2, min * 4));
         let data = random(31, 7);
         let chunks = QuickChunker::new(cfg.clone())
             .unwrap()
@@ -236,20 +230,20 @@ fn segmented_buffers_match_whole_input_with_random_repeated_and_low_entropy_data
 #[test]
 fn config_round_trips_and_invalid_values_are_rejected_before_chunking() {
     let cfg = config();
-    assert_eq!(
-        serde_json::from_str::<QuickCdcConfig>(&serde_json::to_string(&cfg).unwrap()).unwrap(),
-        cfg
+    let json = serde_json::to_string(&cfg).unwrap();
+    assert!(
+        json.starts_with(r#"{"sizes":{"min":64,"avg":256,"max":1024},"#),
+        "{json}"
     );
+    assert_eq!(serde_json::from_str::<QuickCdcConfig>(&json).unwrap(), cfg);
     let mut cases = Vec::new();
-    for change in 0..7 {
+    for change in 0..5 {
         let mut cfg = cfg.clone();
         match change {
-            0 => cfg.min_size = 0,
-            1 => cfg.avg_size = cfg.max_size + 1,
-            2 => cfg.skip_bytes = cfg.min_size + 1,
-            3 => cfg.normalization_bits = 255,
-            4 => cfg.feature_bytes = 0,
-            5 => cfg.feature_bytes = 9,
+            0 => cfg.skip_bytes = cfg.sizes.min() + 1,
+            1 => cfg.normalization_bits = 255,
+            2 => cfg.feature_bytes = 0,
+            3 => cfg.feature_bytes = 9,
             _ => cfg.index_capacity = 0,
         }
         cases.push(cfg);
@@ -257,10 +251,15 @@ fn config_round_trips_and_invalid_values_are_rejected_before_chunking() {
     for cfg in cases {
         assert!(QuickChunker::new(cfg).is_err());
     }
-    let json = serde_json::to_string(&config())
-        .unwrap()
-        .replace("\"min_size\":64", "\"min_size\":-1");
-    assert!(serde_json::from_str::<QuickCdcConfig>(&json).is_err());
+    for (min, message) in [
+        (r#""min":0"#, "min must be greater than 0"),
+        (r#""min":512"#, "min 512 > avg 256"),
+        (r#""min":-1"#, ""),
+    ] {
+        let invalid = json.replace(r#""min":64"#, min);
+        let error = serde_json::from_str::<QuickCdcConfig>(&invalid).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
 }
 
 #[test]
