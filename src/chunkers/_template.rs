@@ -27,8 +27,9 @@
 //!    the segment border — that is expected and fine for dedup stats, but
 //!    never drop or duplicate bytes).
 //! 4. **`estimate_chunk_count` must not panic** for any input, including an
-//!    empty slice (integer division by a `min` of 0 is UB — guard `min > 0`).
-//!    Pre-allocating slightly more than needed is fine.
+//!    empty slice (integer division by a `min` of 0 is UB; `ChunkerConfig`
+//!    rules out a zero `min`). Pre-allocating slightly more than needed is
+//!    fine.
 //! 5. **Do not clear the given `empty` vector** — write into it (it is usually
 //!    pre-allocated via `estimate_chunk_count`).
 //! 6. **Return the `empty` vector (now filled), not a new `Vec`**, otherwise
@@ -36,7 +37,7 @@
 
 use std::fmt::{Debug, Formatter};
 
-use cdc_chunkers::SizeParams;
+use super::ChunkerConfig;
 
 use crate::{Chunk, Chunker};
 
@@ -45,32 +46,31 @@ use crate::{Chunk, Chunker};
 /// Keep the primary source reference here (authors, venue, year, DOI) —
 /// chunkfs requires the original paper for every algorithm chunker.
 ///
-/// TODO(2): pick the constructor shape:
-///   `new(sizes: SizeParams) -> Self`  — min/avg/max are enough (most CDC);
-///   plus an extra `Config` struct if the algorithm has more knobs.
+/// TODO(2): pick the constructor shape after the chunker config rule:
+///   `new(sizes: ChunkerConfig) -> Self` — the chunk sizes are the only
+///   parameters (as in this template); `ChunkerConfig` guarantees
+///   `0 < min <= avg <= max` on construction and deserialization, so the
+///   constructor just stores it;
+///   if the algorithm has parameters of its own, give it its own config
+///   struct with a `sizes: ChunkerConfig` field and validate only the
+///   algorithm's own fields there, as `QuickCdcConfig` and `GearConfig` do.
 /// TODO(3): implement `Default` with the paper's recommended parameters.
 /// TODO(4): store the algorithm state as fields (rolling hash, window,
 ///   masks, ...). Remember `chunk_data` takes `&mut self` — state may carry
 ///   over between calls, so reset per-buffer state at the start of
 ///   `chunk_data` (each segment is independent, see pitfall 3).
 pub struct TemplateChunker {
-    /// TODO: chunk size parameters (min / avg / max).
-    sizes: SizeParams,
+    /// TODO: chunk size limits, valid by construction.
+    sizes: ChunkerConfig,
     /// TODO: algorithm state (if any). Keep it simple.
     _state: (),
 }
 
 impl TemplateChunker {
-    /// TODO: constructor with validation.
-    ///
-    /// Prefer returning `Self` directly and letting `SizeParams::new`
-    /// (assert) or an explicit `assert!` catch invalid parameters early.
-    /// Invariant: `0 < min <= avg <= max`.
-    pub fn new(sizes: SizeParams) -> Self {
-        assert!(sizes.min > 0, "min chunk size must be positive");
-        assert!(sizes.min <= sizes.avg, "min must be <= avg");
-        assert!(sizes.avg <= sizes.max, "avg must be <= max");
-
+    /// TODO: constructor. The sizes arrive validated: `ChunkerConfig::new`
+    /// and its deserialization check `0 < min <= avg <= max`, so there is
+    /// nothing to assert here — store the config as given.
+    pub fn new(sizes: ChunkerConfig) -> Self {
         Self { sizes, _state: () }
     }
 }
@@ -78,11 +78,9 @@ impl TemplateChunker {
 impl Default for TemplateChunker {
     /// TODO: parameters recommended by the paper.
     fn default() -> Self {
-        Self::new(SizeParams {
-            min: 2 * crate::KB,
-            avg: 4 * crate::KB,
-            max: 8 * crate::KB,
-        })
+        let sizes = ChunkerConfig::new(2 * crate::KB, 4 * crate::KB, 8 * crate::KB)
+            .expect("default sizes are ordered");
+        Self::new(sizes)
     }
 }
 
@@ -119,7 +117,7 @@ impl Chunker for TemplateChunker {
             return chunks;
         }
 
-        let _ = self.sizes; // TODO: use `sizes.min` / `sizes.max` in the loop
+        let _ = self.sizes; // TODO: use `sizes.min()` / `sizes.max()` in the loop
         let _ = &self._state; // TODO: use the algorithm state
 
         // TODO(5a) delete this placeholder and the test module below once
@@ -130,7 +128,7 @@ impl Chunker for TemplateChunker {
 
     fn estimate_chunk_count(&self, data: &[u8]) -> usize {
         // TODO(6): cheap upper-ish bound, must not panic on empty data.
-        data.len() / self.sizes.min + 1
+        data.len() / self.sizes.min() + 1
     }
 }
 
@@ -182,8 +180,8 @@ mod tests {
 
         for (i, chunk) in chunks.iter().enumerate() {
             let is_last = i + 1 == chunks.len();
-            assert!(chunk.length() >= chunker.sizes.min || is_last);
-            assert!(chunk.length() <= chunker.sizes.max);
+            assert!(chunk.length() >= chunker.sizes.min() || is_last);
+            assert!(chunk.length() <= chunker.sizes.max());
         }
     }
 
@@ -193,7 +191,7 @@ mod tests {
         let chunker = TemplateChunker::default();
         for data in [&[] as &[u8], &[1u8], &[1u8; 5000]] {
             let est = chunker.estimate_chunk_count(data);
-            assert!(est >= data.len() / chunker.sizes.max);
+            assert!(est >= data.len() / chunker.sizes.max());
         }
     }
 
