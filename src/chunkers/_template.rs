@@ -186,6 +186,21 @@ mod tests {
     }
 
     #[test]
+    fn constructor_stores_the_validated_config() {
+        // new() takes the sizes as validated by ChunkerConfig and keeps them.
+        for (min, avg, max) in [
+            (64, 256, 1024),
+            (2 * crate::KB, 4 * crate::KB, 8 * crate::KB),
+        ] {
+            let sizes = ChunkerConfig::new(min, avg, max).expect("valid sizes");
+            let chunker = TemplateChunker::new(sizes);
+            assert_eq!(chunker.sizes, sizes);
+            let data = vec![7u8; 10_000];
+            assert_eq!(chunker.estimate_chunk_count(&data), data.len() / min + 1);
+        }
+    }
+
+    #[test]
     fn estimate_chunk_count_never_panics_and_is_sane() {
         // pitfall 4
         let chunker = TemplateChunker::default();
