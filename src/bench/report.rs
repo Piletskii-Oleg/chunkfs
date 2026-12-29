@@ -166,11 +166,12 @@ pub struct Throughput {
 
 impl Throughput {
     pub fn new(size: usize, measurement: TimeMeasurement) -> Self {
+        let size_mib = size as f64 / MB as f64;
         Self {
-            chunk: (size / MB) as f64 / measurement.chunk_time.as_secs_f64(),
-            hash: (size / MB) as f64 / measurement.hash_time.as_secs_f64(),
-            write: (size / MB) as f64 / measurement.write_time.as_secs_f64(),
-            read: (size / MB) as f64 / measurement.read_time.as_secs_f64(),
+            chunk: size_mib / measurement.chunk_time.as_secs_f64(),
+            hash: size_mib / measurement.hash_time.as_secs_f64(),
+            write: size_mib / measurement.write_time.as_secs_f64(),
+            read: size_mib / measurement.read_time.as_secs_f64(),
         }
     }
 }
@@ -192,4 +193,29 @@ impl Display for Throughput {
 pub struct DedupMeasurement {
     pub name: String,
     pub dedup_ratio: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::KB;
+
+    #[test]
+    fn throughput_preserves_fractional_mib() {
+        let second = Duration::from_secs(1);
+        let measurement = TimeMeasurement {
+            chunk_time: second,
+            hash_time: second,
+            write_time: second,
+            read_time: second,
+        };
+
+        for (size, expected) in [(512 * KB, 0.5), (1536 * KB, 1.5)] {
+            let throughput = Throughput::new(size, measurement);
+            assert_eq!(throughput.chunk, expected);
+            assert_eq!(throughput.hash, expected);
+            assert_eq!(throughput.write, expected);
+            assert_eq!(throughput.read, expected);
+        }
+    }
 }
