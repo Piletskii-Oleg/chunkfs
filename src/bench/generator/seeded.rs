@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 use rand::rngs::StdRng;
 use rand::{Rng, RngCore, SeedableRng};
@@ -28,7 +28,7 @@ pub struct SeededParameters {
     pub path: PathBuf,
     pub size: usize,
     pub kind: DatasetKind,
-    /// Percentage of blocks after the first intentionally copied from the first block.
+    /// Percentage of blocks after the first copied from a uniformly chosen previous block.
     /// This is a generation parameter, not the measured CDC deduplication ratio.
     pub dedup_percentage: u8,
     pub block_size: usize,
@@ -80,7 +80,15 @@ impl SeededGenerator {
             .try_reserve_exact(params.size.min(params.block_size))
             .map_err(io::Error::other)?;
         buffer.resize(params.size.min(params.block_size), 0);
-        let mut first = Vec::new();
+        // Keep block history separate from the output, which incremental edits may shift.
+        let dir = params
+            .path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut history = (copies > 0)
+            .then(|| tempfile::tempfile_in(dir))
+            .transpose()?;
         let mut written = 0;
 
         for index in 0..count {
@@ -100,15 +108,22 @@ impl SeededGenerator {
                     edit_region(block, *edit_percentage, &mut rng);
                 }
             }
-            if index == 0 {
-                first.extend_from_slice(block);
+            let duplicate = if index == 0 {
+                false
             } else {
-                let duplicate = rng.random_range(0..candidates) < copies;
+                let selected = rng.random_range(0..candidates) < copies;
                 candidates -= 1;
+                selected
+            };
+            if let Some(history) = &mut history {
                 if duplicate {
                     copies -= 1;
-                    block.copy_from_slice(&first[..len]);
+                    let previous = rng.random_range(0..index);
+                    history.seek(SeekFrom::Start((previous * params.block_size) as u64))?;
+                    history.read_exact(block)?;
                 }
+                history.seek(SeekFrom::Start(written as u64))?;
+                history.write_all(block)?;
             }
             writer.write_all(block)?;
             written += len;

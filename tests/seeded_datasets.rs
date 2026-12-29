@@ -1,6 +1,6 @@
 #![cfg(feature = "bench")]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 use chunkfs::bench::generator::{DatasetGenerator, DatasetKind, SeededGenerator, SeededParameters};
@@ -72,12 +72,45 @@ fn duplication_percentage_controls_the_exact_number_of_intentionally_reused_bloc
         let dataset = SeededGenerator::new(42).generate(params).unwrap();
         let bytes = std::fs::read(dataset.path).unwrap();
         let chunks: Vec<_> = bytes.chunks(256).collect();
-        assert_eq!(
-            chunks[1..].iter().filter(|&&b| b == chunks[0]).count(),
-            usize::from(percentage)
-        );
-        let distinct: HashSet<_> = chunks.into_iter().collect();
-        assert_eq!(distinct.len(), 101 - usize::from(percentage));
+        let distinct: HashSet<_> = chunks.iter().copied().collect();
+        assert_eq!(chunks.len() - distinct.len(), usize::from(percentage));
+    }
+}
+
+#[test]
+fn duplicate_blocks_reuse_multiple_previous_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut params = SeededParameters::new(
+        dir.path().join("distributed-duplicates"),
+        256 * 16 * 1024,
+        DatasetKind::Random,
+    );
+    params.block_size = 16 * 1024;
+    params.dedup_percentage = 50;
+    let dataset = SeededGenerator::new(42).generate(params).unwrap();
+    let bytes = std::fs::read(dataset.path).unwrap();
+    let mut counts = HashMap::new();
+    for block in bytes.chunks(16 * 1024) {
+        *counts.entry(block).or_insert(0) += 1;
+    }
+    assert_eq!(counts.len(), 129);
+    assert!(counts.values().filter(|&&count| count > 1).count() > 1);
+}
+
+#[test]
+fn duplicate_partial_tail_copies_the_prefix_of_a_previous_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut params = SeededParameters::new(
+        dir.path().join("partial-duplicate"),
+        17 * 256 + 37,
+        DatasetKind::Random,
+    );
+    params.block_size = 256;
+    params.dedup_percentage = 100;
+    let dataset = SeededGenerator::new(42).generate(params).unwrap();
+    let bytes = std::fs::read(dataset.path).unwrap();
+    for block in bytes.chunks(256) {
+        assert_eq!(block, &bytes[..block.len()]);
     }
 }
 
