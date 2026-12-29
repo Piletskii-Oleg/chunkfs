@@ -16,14 +16,14 @@ impl Tables {
             reduction: [0; 256],
             outgoing: [0; 256],
         };
-        for byte in 0..256 {
+        for (byte, reduction) in tables.reduction.iter_mut().enumerate() {
             let mut value = (byte as u64) << DEGREE;
             for bit in (DEGREE..DEGREE + 8).rev() {
                 if value & (1 << bit) != 0 {
                     value ^= POLYNOMIAL << (bit - DEGREE);
                 }
             }
-            tables.reduction[byte] = value;
+            *reduction = value;
         }
         for byte in 0..256 {
             let mut value = byte as u64;
