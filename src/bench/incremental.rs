@@ -50,8 +50,11 @@ impl IncrementalScenario {
     }
 }
 
-/// One CSV row per adjacent pair. Fractions are undefined for a source without
-/// internal boundaries. Amplification is undefined when no bytes were edited.
+/// One CSV row per adjacent pair. Only internal boundaries count.
+/// Both outside-edit metrics exclude old boundaries strictly inside deleted or
+/// replaced spans from both numerator and denominator. Each old boundary counts
+/// separately, even if a deletion maps two endpoints to the same position.
+/// Ratios with a zero denominator are left blank in CSV.
 #[derive(Debug, Serialize)]
 pub struct Transition<'a> {
     pub algorithm: &'a str,
@@ -63,7 +66,11 @@ pub struct Transition<'a> {
     pub new_chunks: usize,
     pub edit_count: usize,
     pub edited_bytes: usize,
+    /// Fraction of all old boundaries found at unchanged byte offsets.
     pub boundary_match_absolute: Option<f64>,
+    /// Fraction of old boundaries outside edits found at unchanged byte offsets.
+    pub boundary_match_absolute_outside_edits: Option<f64>,
+    /// Same population, with offsets adjusted for preceding insertions and deletions.
     pub boundary_match_adjusted: Option<f64>,
     pub affected_bytes: usize,
     pub change_amplification: Option<f64>,
@@ -72,10 +79,10 @@ pub struct Transition<'a> {
 /// Map sorted old boundaries through sorted edits in one forward pass.
 /// A boundary at an insertion stays before it. Boundaries strictly inside
 /// removed spans disappear; the right endpoint maps past the replacement.
-fn adjusted_boundaries<'a>(
+fn outside_boundaries<'a>(
     boundaries: impl Iterator<Item = usize> + 'a,
     mut edits: &'a [Edit],
-) -> impl Iterator<Item = usize> + 'a {
+) -> impl Iterator<Item = (usize, usize)> + 'a {
     let mut removed = 0;
     let mut inserted = 0;
     boundaries.filter_map(move |pos| {
@@ -90,7 +97,7 @@ fn adjusted_boundaries<'a>(
             inserted += edit.inserted;
             edits = &edits[1..];
         }
-        Some(pos - removed + inserted)
+        Some((pos, pos - removed + inserted))
     })
 }
 
@@ -113,14 +120,19 @@ impl Snapshot {
     ) -> Transition<'a> {
         let boundaries: HashSet<_> = new.boundaries().collect();
         let total = self.chunks.len().saturating_sub(1);
-        let fraction = |hits: usize| (total != 0).then(|| hits as f64 / total as f64);
+        let fraction = |hits: usize, total: usize| (total != 0).then(|| hits as f64 / total as f64);
         let absolute = self
             .boundaries()
             .filter(|pos| boundaries.contains(pos))
             .count();
-        let adjusted = adjusted_boundaries(self.boundaries(), edits)
-            .filter(|pos| boundaries.contains(pos))
-            .count();
+        let mut outside = 0;
+        let mut absolute_outside = 0;
+        let mut adjusted = 0;
+        for (original, shifted) in outside_boundaries(self.boundaries(), edits) {
+            outside += 1;
+            absolute_outside += usize::from(boundaries.contains(&original));
+            adjusted += usize::from(boundaries.contains(&shifted));
+        }
 
         let old_contents: HashSet<_> = self.chunks.iter().map(|c| &self.data[c.range()]).collect();
         let affected_bytes: usize = new
@@ -140,8 +152,9 @@ impl Snapshot {
             new_chunks: new.chunks.len(),
             edit_count: edits.len(),
             edited_bytes,
-            boundary_match_absolute: fraction(absolute),
-            boundary_match_adjusted: fraction(adjusted),
+            boundary_match_absolute: fraction(absolute, total),
+            boundary_match_absolute_outside_edits: fraction(absolute_outside, outside),
+            boundary_match_adjusted: fraction(adjusted, outside),
             affected_bytes,
             change_amplification: (edited_bytes != 0)
                 .then(|| affected_bytes as f64 / edited_bytes as f64),
@@ -197,6 +210,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replacements_compare_the_same_boundaries_outside_edits() {
+        let old = Snapshot {
+            data: vec![0; 16],
+            chunks: vec![
+                Chunk::new(0, 4),
+                Chunk::new(4, 4),
+                Chunk::new(8, 4),
+                Chunk::new(12, 4),
+            ],
+        };
+        let new = Snapshot {
+            data: vec![1; 16],
+            chunks: vec![Chunk::new(0, 4), Chunk::new(4, 4), Chunk::new(8, 8)],
+        };
+        // Offset 4 is inside the replacement, 8 is its endpoint, 12 is missing.
+        let partial = old.compare(
+            &new,
+            &[Edit {
+                offset: 0,
+                removed: 8,
+                inserted: 8,
+            }],
+            "test",
+            0,
+        );
+        assert_eq!(partial.boundary_match_absolute, Some(2.0 / 3.0));
+        assert_eq!(partial.boundary_match_absolute_outside_edits, Some(0.5));
+        assert_eq!(partial.boundary_match_adjusted, Some(0.5));
+
+        let fixed = Snapshot {
+            data: vec![1; 16],
+            chunks: old.chunks.clone(),
+        };
+        let full = old.compare(
+            &fixed,
+            &[Edit {
+                offset: 0,
+                removed: 16,
+                inserted: 16,
+            }],
+            "test",
+            0,
+        );
+        assert_eq!(full.boundary_match_absolute, Some(1.0));
+        assert_eq!(full.boundary_match_absolute_outside_edits, None);
+        assert_eq!(full.boundary_match_adjusted, None);
+    }
+
+    #[test]
     fn deleted_interiors_are_lost_and_replacements_preserve_both_edges() {
         let edits = [
             Edit {
@@ -216,7 +278,18 @@ mod tests {
             },
         ];
         let mapped: Vec<_> =
-            adjusted_boundaries([2, 4, 6, 8, 10, 12, 13, 14, 15].into_iter(), &edits).collect();
-        assert_eq!(mapped, [2, 7, 9, 9, 11, 13, 14]);
+            outside_boundaries([2, 4, 6, 8, 10, 12, 13, 14, 15].into_iter(), &edits).collect();
+        assert_eq!(
+            mapped,
+            [
+                (2, 2),
+                (4, 7),
+                (6, 9),
+                (10, 9),
+                (12, 11),
+                (14, 13),
+                (15, 14)
+            ]
+        );
     }
 }

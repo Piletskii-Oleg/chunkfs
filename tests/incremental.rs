@@ -40,6 +40,7 @@ fn insertion_at_boundary_keeps_the_left_boundary_and_shifts_the_suffix() {
     .unwrap();
     let row = &rows[0];
     assert_eq!(row.boundary_match_absolute, Some(0.5));
+    assert_eq!(row.boundary_match_absolute_outside_edits, Some(0.5));
     assert_eq!(row.boundary_match_adjusted, Some(1.0));
     assert_eq!(row.affected_bytes, 6);
     assert_eq!(row.change_amplification, Some(3.0));
@@ -119,6 +120,7 @@ fn no_edits_and_no_internal_boundaries_have_undefined_ratios() {
     })
     .unwrap();
     assert_eq!(rows[0].boundary_match_absolute, None);
+    assert_eq!(rows[0].boundary_match_absolute_outside_edits, None);
     assert_eq!(rows[0].boundary_match_adjusted, None);
     assert_eq!(rows[0].affected_bytes, 0);
     assert_eq!(rows[0].change_amplification, None);
