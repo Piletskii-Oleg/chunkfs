@@ -1,3 +1,17 @@
+mod registry;
+pub use registry::{ChunkerRegistry, UnknownChunker};
+
+fn register_chunkers(registry: &mut ChunkerRegistry) {
+    registry.register("fast", || FastChunker::default().into());
+    registry.register("fixed", || FSChunker::default().into());
+    registry.register("leap", || LeapChunker::default().into());
+    registry.register("quick", || QuickChunker::default().into());
+    registry.register("rabin", || RabinChunker::default().into());
+    registry.register("seq", || SeqChunker::default().into());
+    registry.register("super", || SuperChunker::default().into());
+    registry.register("ultra", || UltraChunker::default().into());
+}
+
 pub use cdc_chunkers::SizeParams;
 
 pub use config::{ChunkerConfig, ChunkerConfigError};
