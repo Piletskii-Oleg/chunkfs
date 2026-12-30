@@ -255,16 +255,15 @@ chunker = "ultra"
 min = 2
 avg = 4
 max = 16
-report-path = "{}"
+report-path = {:?}
 
 [command.measure]
-dataset-path = "{}"
+dataset-path = {:?}
 dataset-name = "cfg-smoke"
 count = 1
 cleanup = true
 "#,
-            report_dir.display(),
-            input.display()
+            report_dir, input
         ),
     )
     .unwrap();
@@ -295,7 +294,47 @@ cleanup = true
         "expected `--config ... run-config --chunker nope` to fail"
     );
 
-    // Direct `seq-dec` in TOML config works without `seq-mode`, and `seq_mode` alias works with `seq`.
+    // Direct `seq-dec` in TOML config works without `seq-mode`.
+    let seq_dec_report_dir = dir.path().join("report-seq-dec");
+    fs::create_dir_all(&seq_dec_report_dir).unwrap();
+    let seq_dec_cfg = dir.path().join("seq-dec.toml");
+    fs::write(
+        &seq_dec_cfg,
+        format!(
+            r#"[args]
+database = "hashmap"
+hasher = "sha256"
+chunker = "seq-dec"
+min = 2
+avg = 4
+max = 16
+report-path = {:?}
+
+[command.measure]
+dataset-path = {:?}
+dataset-name = "cfg-seq-dec"
+count = 1
+cleanup = true
+"#,
+            seq_dec_report_dir, input
+        ),
+    )
+    .unwrap();
+    let seq_dec_out = binary()
+        .args(["--config"])
+        .arg(&seq_dec_cfg)
+        .arg("run-config")
+        .output()
+        .unwrap();
+    assert!(
+        seq_dec_out.status.success(),
+        "seq-dec config failed: {}",
+        String::from_utf8_lossy(&seq_dec_out.stderr)
+    );
+    let seq_dec_csv = fs::read_to_string(seq_dec_report_dir.join("report.csv")).unwrap();
+    assert!(seq_dec_csv.contains("Decreasing"));
+
+    // `seq` with kebab-case `seq-mode` in TOML config continues to work.
     let seq_report_dir = dir.path().join("report-seq");
     fs::create_dir_all(&seq_report_dir).unwrap();
     let seq_cfg = dir.path().join("seq.toml");
@@ -306,20 +345,19 @@ cleanup = true
 database = "hashmap"
 hasher = "sha256"
 chunker = "seq"
-seq_mode = "decreasing"
+seq-mode = "decreasing"
 min = 2
 avg = 4
 max = 16
-report-path = "{}"
+report-path = {:?}
 
 [command.measure]
-dataset-path = "{}"
+dataset-path = {:?}
 dataset-name = "cfg-seq"
 count = 1
 cleanup = true
 "#,
-            seq_report_dir.display(),
-            input.display()
+            seq_report_dir, input
         ),
     )
     .unwrap();
@@ -348,16 +386,15 @@ chunker = "nope-cfg"
 min = 2
 avg = 4
 max = 16
-report-path = "{}"
+report-path = {:?}
 
 [command.measure]
-dataset-path = "{}"
+dataset-path = {:?}
 dataset-name = "cfg-bad"
 count = 1
 cleanup = true
 "#,
-            report_dir.display(),
-            input.display()
+            report_dir, input
         ),
     )
     .unwrap();
@@ -391,16 +428,15 @@ chunker = "fast"
 min = {min}
 avg = {avg}
 max = {max}
-report-path = "{}"
+report-path = {:?}
 
 [command.measure]
-dataset-path = "{}"
+dataset-path = {:?}
 dataset-name = "cfg-bad-sizes"
 count = 1
 cleanup = true
 "#,
-                report_dir.display(),
-                input.display()
+                report_dir, input
             ),
         )
         .unwrap();
@@ -452,4 +488,80 @@ fn seq_mode_with_non_seq_chunker_fails_cleanly() {
     let stderr = String::from_utf8_lossy(&seq_mismatch.stderr);
     assert!(!stderr.contains("panicked"), "unexpected panic:\n{stderr}");
     assert!(stderr.contains("--seq-mode"), "stderr:\n{stderr}");
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn quick_custom_normalization_bypasses_default_registry_limit_and_default_reports_invalid_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = write_sample_file(dir.path(), "sample.bin");
+    let report_dir = dir.path().join("report-quick");
+    fs::create_dir_all(&report_dir).unwrap();
+
+    // 8_796_093_022_208 KB == 2^53 bytes: fits with `--quick-normalization 0`,
+    // but overflows the 53-bit Rabin fingerprint with the default normalization of 1.
+    let ok_out = binary()
+        .args([
+            "--database",
+            "hashmap",
+            "--hasher",
+            "sha256",
+            "--chunker",
+            "quick",
+            "--quick-normalization",
+            "0",
+            "--min",
+            "1",
+            "--avg",
+            "8796093022208",
+            "--max",
+            "8796093022208",
+            "--report-path",
+        ])
+        .arg(&report_dir)
+        .args(["measure", "--dataset-path"])
+        .arg(&input)
+        .args(["--dataset-name", "quick-53bit", "--count", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "expected --quick-normalization 0 with 2^53 avg/max to succeed, stderr:\n{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let csv = fs::read_to_string(report_dir.join("report.csv")).unwrap();
+    assert!(csv.contains("QuickCDC"));
+    assert!(csv.contains("quick-53bit"));
+
+    // Without custom QuickCDC flags, this goes through ChunkerRegistry::get("quick", ...)
+    // and exercises RegistryError::InvalidConfig cleanly without panicking.
+    let err_out = binary()
+        .args([
+            "--database",
+            "hashmap",
+            "--hasher",
+            "sha256",
+            "--chunker",
+            "quick",
+            "--min",
+            "1",
+            "--avg",
+            "8796093022208",
+            "--max",
+            "8796093022208",
+            "--report-path",
+        ])
+        .arg(&report_dir)
+        .args(["measure", "--dataset-path"])
+        .arg(&input)
+        .args(["--dataset-name", "quick-invalid", "--count", "1"])
+        .output()
+        .unwrap();
+    assert!(!err_out.status.success());
+    let stderr = String::from_utf8_lossy(&err_out.stderr);
+    assert!(!stderr.contains("panicked"), "unexpected panic:\n{stderr}");
+    assert!(
+        stderr.contains("normalized mask must fit the 53-bit Rabin fingerprint"),
+        "expected RegistryError::InvalidConfig message, got:\n{stderr}"
+    );
 }

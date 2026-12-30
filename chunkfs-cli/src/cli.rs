@@ -21,7 +21,7 @@ enum SeqOperationMode {
 
 fn chunker_help() -> String {
     format!(
-        "Chunking algorithm validated via ChunkerRegistry (available: {})",
+        "Chunking algorithm (available: {})",
         ChunkerRegistry::list().join(", ")
     )
 }
@@ -66,17 +66,6 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
     })?;
 
     let registry_name = resolve_chunker_name(args)?;
-    let chunker = ChunkerRegistry::get(registry_name, sizes).map_err(|err| match err {
-        RegistryError::UnknownChunker(name) => io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "unknown chunker '{name}'; available chunkers: {}",
-                ChunkerRegistry::list().join(", ")
-            ),
-        ),
-        RegistryError::InvalidConfig(error) => io::Error::new(io::ErrorKind::InvalidInput, error),
-    })?;
-
     if registry_name == "quick"
         && (args.quick_jump.is_some()
             || args.quick_normalization != default_quick_normalization()
@@ -93,7 +82,16 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
             .into());
     }
 
-    Ok(chunker)
+    ChunkerRegistry::get(registry_name, sizes).map_err(|err| match err {
+        RegistryError::UnknownChunker(name) => io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "unknown chunker '{name}'; available chunkers: {}",
+                ChunkerRegistry::list().join(", ")
+            ),
+        ),
+        RegistryError::InvalidConfig(error) => io::Error::new(io::ErrorKind::InvalidInput, error),
+    })
 }
 
 /// Opens the report for appending. Rejects a report path that leads to the dataset, also through
@@ -173,7 +171,7 @@ struct CliArgs {
 
     /// Mode of operation for SeqCDC algorithm (required with '--chunker seq'; or use 'seq-inc'/'seq-dec')
     #[arg(long, required_if_eq("chunker", "seq"), value_name = "MODE")]
-    #[serde(default, alias = "seq_mode")]
+    #[serde(default)]
     seq_mode: Option<SeqOperationMode>,
 
     /// Minimum chunk size (in KB)
@@ -343,7 +341,7 @@ impl Cli {
                 let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
                 let mut distributions = Vec::with_capacity(*count);
-                let adjustment = adjustment.unwrap_or(1000);
+                let adjustment = adjustment.unwrap_or_else(|| 1000);
 
                 let mut measurements = Vec::with_capacity(*count);
 

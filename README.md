@@ -161,7 +161,7 @@ Options:
       --hasher <HASHER>
           Hasher used for chunks [possible values: sha256, simple]
       --chunker <NAME>
-          Chunking algorithm validated via ChunkerRegistry (available: fast, fixed, leap, quick, rabin, seq-dec, seq-inc, super, ultra)
+          Chunking algorithm (available: fast, fixed, leap, quick, rabin, seq-dec, seq-inc, super, ultra)
       --quick-jump <QUICK_JUMP>
           QuickCDC minimum jump size in KB; zero disables this jump
       --quick-normalization <QUICK_NORMALIZATION>
