@@ -13,11 +13,9 @@ fn register_chunkers(registry: &mut ChunkerRegistry) {
             .map_err(|err| RegistryError::InvalidConfig(err.to_string()))
     });
     registry.register("rabin", |sizes| Ok(RabinChunker::new(sizes).into()));
-    for name in ["seq", "seq-inc"] {
-        registry.register(name, |sizes| {
-            Ok(SeqChunker::new(OperationMode::Increasing, sizes, Config::default()).into())
-        });
-    }
+    registry.register("seq-inc", |sizes| {
+        Ok(SeqChunker::new(OperationMode::Increasing, sizes, Config::default()).into())
+    });
     registry.register("seq-dec", |sizes| {
         Ok(SeqChunker::new(OperationMode::Decreasing, sizes, Config::default()).into())
     });

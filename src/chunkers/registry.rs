@@ -60,7 +60,7 @@ impl ChunkerRegistry {
     }
 
     /// Creates a fresh chunker with the supplied minimum, average and maximum sizes.
-    /// `fixed` uses the average as its chunk length. `seq` and `seq-inc` use
+    /// `fixed` uses the average as its chunk length. `seq-inc` uses
     /// increasing mode, while `seq-dec` uses decreasing mode. Other settings
     /// use algorithm defaults.
     ///
@@ -103,7 +103,7 @@ mod tests {
         let mut data = vec![0; 256 * 1024];
         StdRng::seed_from_u64(42).fill_bytes(&mut data);
         let sizes = SizeParams::new(1024, 4096, 16384);
-        let cases: [(&str, Box<dyn Chunker>); 10] = [
+        let cases: [(&str, Box<dyn Chunker>); 9] = [
             ("fast", Box::new(FastChunker::new(sizes))),
             ("fixed", Box::new(FSChunker::new(sizes.avg))),
             ("leap", Box::new(LeapChunker::new(sizes))),
@@ -112,14 +112,6 @@ mod tests {
                 Box::new(QuickChunker::new(QuickCdcConfig::new(sizes)).unwrap()),
             ),
             ("rabin", Box::new(RabinChunker::new(sizes))),
-            (
-                "seq",
-                Box::new(SeqChunker::new(
-                    OperationMode::Increasing,
-                    sizes,
-                    Config::default(),
-                )),
-            ),
             (
                 "seq-dec",
                 Box::new(SeqChunker::new(
@@ -148,9 +140,6 @@ mod tests {
             let chunker = ChunkerRegistry::get(name, sizes).unwrap();
             let chunks = chunker.lock().unwrap().chunk_data(&data, vec![]);
             assert_eq!(chunks, expected.chunk_data(&data, vec![]), "{name}");
-            if name == "seq" {
-                continue;
-            }
             assert!(!outputs.contains(&chunks), "indistinguishable: {name}");
             outputs.push(chunks);
         }
