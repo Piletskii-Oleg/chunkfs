@@ -1,15 +1,28 @@
 mod registry;
-pub use registry::{ChunkerRegistry, UnknownChunker};
+pub use registry::{ChunkerRegistry, RegistryError};
 
 fn register_chunkers(registry: &mut ChunkerRegistry) {
-    registry.register("fast", || FastChunker::default().into());
-    registry.register("fixed", || FSChunker::default().into());
-    registry.register("leap", || LeapChunker::default().into());
-    registry.register("quick", || QuickChunker::default().into());
-    registry.register("rabin", || RabinChunker::default().into());
-    registry.register("seq", || SeqChunker::default().into());
-    registry.register("super", || SuperChunker::default().into());
-    registry.register("ultra", || UltraChunker::default().into());
+    use seq::{Config, OperationMode};
+
+    registry.register("fast", |sizes| Ok(FastChunker::new(sizes).into()));
+    registry.register("fixed", |sizes| Ok(FSChunker::new(sizes.avg).into()));
+    registry.register("leap", |sizes| Ok(LeapChunker::new(sizes).into()));
+    registry.register("quick", |sizes| {
+        QuickChunker::new(QuickCdcConfig::new(sizes))
+            .map(Into::into)
+            .map_err(|err| RegistryError::InvalidConfig(err.to_string()))
+    });
+    registry.register("rabin", |sizes| Ok(RabinChunker::new(sizes).into()));
+    for name in ["seq", "seq-inc"] {
+        registry.register(name, |sizes| {
+            Ok(SeqChunker::new(OperationMode::Increasing, sizes, Config::default()).into())
+        });
+    }
+    registry.register("seq-dec", |sizes| {
+        Ok(SeqChunker::new(OperationMode::Decreasing, sizes, Config::default()).into())
+    });
+    registry.register("super", |sizes| Ok(SuperChunker::new(sizes).into()));
+    registry.register("ultra", |sizes| Ok(UltraChunker::new(sizes).into()));
 }
 
 pub use cdc_chunkers::SizeParams;
