@@ -7,7 +7,8 @@ use std::time::Instant;
 
 use chunkfs::bench::generator::{DatasetGenerator, DatasetKind, SeededGenerator, SeededParameters};
 use chunkfs::chunkers::{
-    FastChunker, QuickCdcConfig, QuickCdcStats, QuickChunker, RabinChunker, SizeParams,
+    ChunkerConfig, FastChunker, QuickCdcConfig, QuickCdcStats, QuickChunker, RabinChunker,
+    SizeParams,
 };
 use chunkfs::{Chunker, KB};
 use serde::Serialize;
@@ -212,7 +213,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 writer.serialize(row)?;
                 rows += 1;
             }
-            let mut reference = QuickCdcConfig::new(sizes);
+            let quick_sizes = ChunkerConfig::try_from(sizes).expect("sweep sizes are ordered");
+            let mut reference = QuickCdcConfig::new(quick_sizes);
             reference.skip_bytes = 0;
             reference.duplicate_jumps = false;
             writer.serialize(measure(
@@ -225,7 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rows += 1;
             for skip in [0, sizes.min / 2, sizes.min] {
                 for normalization in [0, 1, 2] {
-                    let mut cfg = QuickCdcConfig::new(sizes);
+                    let mut cfg = QuickCdcConfig::new(quick_sizes);
                     cfg.skip_bytes = skip;
                     cfg.normalization_bits = normalization;
                     writer.serialize(measure(

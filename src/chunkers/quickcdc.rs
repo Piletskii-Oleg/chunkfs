@@ -3,36 +3,38 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::SizeParams;
+use super::ChunkerConfig;
 use crate::{Chunk, Chunker, KB};
 
 mod rabin;
 
-/// QuickCDC parameters in bytes. `QuickChunker::new` validates deserialized configurations.
+/// QuickCDC parameters in bytes. `sizes` is valid by construction; `QuickChunker::new` validates
+/// the other fields.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct QuickCdcConfig {
-    pub min_size: usize,
-    pub avg_size: usize,
-    pub max_size: usize,
-    /// Bytes bypassed before Rabin scanning; at most min_size. Zero disables this jump.
+    pub sizes: ChunkerConfig,
+    /// Bytes bypassed before Rabin scanning; at most `sizes.min()`. Zero disables this jump.
     pub skip_bytes: usize,
-    /// Mask bits added before avg_size and removed afterwards; zero gives plain BSW.
+    /// Mask bits added before `sizes.avg()` and removed afterwards; zero gives plain BSW.
     pub normalization_bits: u8,
+    /// Bytes at each end of a chunk that identify it in the index; in `1..=8`, at most
+    /// `sizes.min()`.
     pub feature_bytes: u8,
+    /// Entries kept in each of the front and end indexes. Both are cleared when a new entry would
+    /// exceed it. Must be positive.
     pub index_capacity: usize,
+    /// Jump to the predicted end of a chunk whose front and end match a chunk seen before.
     pub duplicate_jumps: bool,
 }
 
 impl QuickCdcConfig {
-    pub fn new(sizes: SizeParams) -> Self {
+    pub fn new(sizes: ChunkerConfig) -> Self {
         Self {
-            min_size: sizes.min,
-            avg_size: sizes.avg,
-            max_size: sizes.max,
-            skip_bytes: sizes.min,
+            sizes,
+            skip_bytes: sizes.min(),
             normalization_bits: 1,
-            feature_bytes: sizes.min.min(3) as u8,
+            feature_bytes: sizes.min().min(3) as u8,
             index_capacity: 65536,
             duplicate_jumps: true,
         }
@@ -40,20 +42,18 @@ impl QuickCdcConfig {
 
     pub fn validate(&self) -> Result<(), QuickCdcConfigError> {
         let invalid = |message| Err(QuickCdcConfigError(message));
-        if self.min_size == 0 || self.min_size > self.avg_size || self.avg_size > self.max_size {
-            return invalid("expected 0 < min_size <= avg_size <= max_size");
+        if self.skip_bytes > self.sizes.min() {
+            return invalid("skip_bytes must not exceed sizes.min");
         }
-        if self.skip_bytes > self.min_size {
-            return invalid("skip_bytes must not exceed min_size");
-        }
-        if !(1..=8).contains(&self.feature_bytes) || usize::from(self.feature_bytes) > self.min_size
+        if !(1..=8).contains(&self.feature_bytes)
+            || usize::from(self.feature_bytes) > self.sizes.min()
         {
-            return invalid("feature_bytes must be in 1..=8 and not exceed min_size");
+            return invalid("feature_bytes must be in 1..=8 and not exceed sizes.min");
         }
         if self.index_capacity == 0 {
             return invalid("index_capacity must be positive");
         }
-        let bits = usize::BITS - (self.avg_size - 1).leading_zeros();
+        let bits = usize::BITS - (self.sizes.avg() - 1).leading_zeros();
         if bits + u32::from(self.normalization_bits) > 53 {
             return invalid("normalized mask must fit the 53-bit Rabin fingerprint");
         }
@@ -63,11 +63,8 @@ impl QuickCdcConfig {
 
 impl Default for QuickCdcConfig {
     fn default() -> Self {
-        Self::new(SizeParams {
-            min: 2 * KB,
-            avg: 8 * KB,
-            max: 64 * KB,
-        })
+        let sizes = ChunkerConfig::new(2 * KB, 8 * KB, 64 * KB).expect("default sizes are ordered");
+        Self::new(sizes)
     }
 }
 
@@ -114,7 +111,7 @@ pub struct QuickChunker {
 impl QuickChunker {
     pub fn new(config: QuickCdcConfig) -> Result<Self, QuickCdcConfigError> {
         config.validate()?;
-        let bits = usize::BITS - (config.avg_size - 1).leading_zeros();
+        let bits = usize::BITS - (config.sizes.avg() - 1).leading_zeros();
         let normalization = u32::from(config.normalization_bits);
         let masks = (
             (1u64 << (bits + normalization)) - 1,
@@ -145,7 +142,7 @@ impl QuickChunker {
     }
 
     fn scan(&mut self, data: &[u8]) -> usize {
-        let limit = data.len().min(self.config.max_size);
+        let limit = data.len().min(self.config.sizes.max());
         // Warm the complete window so minimum skipping preserves reference fingerprints.
         let start = self
             .config
@@ -157,12 +154,12 @@ impl QuickChunker {
             let fingerprint = window.push(byte, &self.tables);
             self.stats.scanned_bytes = self.stats.scanned_bytes.saturating_add(1);
             let len = index + 1;
-            let mask = if len <= self.config.avg_size {
+            let mask = if len <= self.config.sizes.avg() {
                 self.masks.0
             } else {
                 self.masks.1
             };
-            if len >= self.config.min_size && fingerprint & mask == 0 {
+            if len >= self.config.sizes.min() && fingerprint & mask == 0 {
                 return len;
             }
         }
@@ -216,7 +213,7 @@ impl Chunker for QuickChunker {
     }
 
     fn estimate_chunk_count(&self, data: &[u8]) -> usize {
-        data.len().div_ceil(self.config.min_size)
+        data.len().div_ceil(self.config.sizes.min())
     }
 }
 
