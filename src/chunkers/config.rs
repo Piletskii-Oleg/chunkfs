@@ -9,10 +9,10 @@ use super::SizeParams;
 ///
 /// The bounds are checked on construction and on deserialization, so every value is valid.
 ///
-/// A chunker whose only parameters are these sizes takes a `ChunkerConfig` directly. A chunker
-/// with parameters of its own keeps the sizes in a `sizes: ChunkerConfig` field of its config, and
-/// that config validates only the chunker's own fields, as [`QuickCdcConfig`](super::QuickCdcConfig)
-/// does.
+/// A new chunker whose only parameters are these sizes takes a `ChunkerConfig` directly; existing
+/// ones take [`SizeParams`], built with `SizeParams::from(config)`. A chunker with parameters of
+/// its own keeps the sizes in a `sizes: ChunkerConfig` field of its config, and that config
+/// validates only the chunker's own fields, as [`QuickCdcConfig`](super::QuickCdcConfig) does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Sizes")]
 pub struct ChunkerConfig {
@@ -21,9 +21,10 @@ pub struct ChunkerConfig {
     max: usize,
 }
 
-/// Sizes as read, before validation.
+/// Sizes as read, before validation. Formats that store struct names see `ChunkerConfig`, the name
+/// it is written under.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename = "ChunkerConfig", deny_unknown_fields)]
 struct Sizes {
     min: usize,
     avg: usize,
@@ -203,10 +204,35 @@ mod tests {
     #[test]
     fn serializes_as_min_avg_max_and_reads_back() {
         let json = serde_json::to_string(&config()).unwrap();
-        assert_eq!(json, r#"{"min":2048,"avg":8192,"max":65536}"#);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            serde_json::json!({"min": 2048, "avg": 8192, "max": 65536})
+        );
         assert_eq!(
             serde_json::from_str::<ChunkerConfig>(&json).unwrap(),
             config()
+        );
+    }
+
+    #[test]
+    fn reads_and_writes_the_same_struct_name() {
+        use serde_test::{assert_tokens, Token};
+
+        assert_tokens(
+            &config(),
+            &[
+                Token::Struct {
+                    name: "ChunkerConfig",
+                    len: 3,
+                },
+                Token::Str("min"),
+                Token::U64(2048),
+                Token::Str("avg"),
+                Token::U64(8192),
+                Token::Str("max"),
+                Token::U64(65536),
+                Token::StructEnd,
+            ],
         );
     }
 
