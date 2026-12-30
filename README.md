@@ -57,8 +57,8 @@ Its jump controls, paper reference, experiment methodology and results are in
 
 `chunkers::ChunkerConfig` holds the minimum, average and maximum chunk size in bytes and guarantees
 `0 < min <= avg <= max`. `ChunkerConfig::new` returns a `ChunkerConfigError` that names the violated
-bound, and deserialization runs the same check. Chunkers that take `SizeParams` get the sizes through
-`SizeParams::from`:
+bound, and deserialization runs the same check. Existing chunkers that take `SizeParams` get the sizes
+through `SizeParams::from`:
 
 ```rust
 use chunkfs::chunkers::{ChunkerConfig, RabinChunker, SizeParams};
@@ -69,9 +69,9 @@ let chunker = RabinChunker::new(SizeParams::from(sizes));
 
 The serialized form is `{"min":2048,"avg":8192,"max":65536}` in JSON and three keys `min`, `avg`, `max`
 in TOML. The CLI checks `--min`, `--avg` and `--max` (in KB) the same way for every chunker and exits with
-an error such as `invalid chunk sizes: min 8192 > avg 4096`.
+an error such as `invalid chunk sizes (in bytes): min 8192 > avg 4096`.
 
-A chunker whose only parameters are these sizes takes a `ChunkerConfig`. A chunker with parameters of its
+A new chunker whose only parameters are these sizes takes a `ChunkerConfig` directly. A chunker with parameters of its
 own keeps the sizes in a `sizes: ChunkerConfig` field of its config and validates only its own fields there,
 as `QuickCdcConfig` does:
 
@@ -157,7 +157,11 @@ Options:
       --config <CONFIG>            Path to a config (exclusive)
       --database <DATABASE>        Underlying database [possible values: hashmap]
       --hasher <HASHER>            Hasher used for chunks [possible values: sha256, simple]
-      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast]
+      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, quick]
+      --quick-jump <QUICK_JUMP>    QuickCDC minimum jump size in KB; zero disables this jump
+      --quick-normalization <QUICK_NORMALIZATION>
+                                   QuickCDC mask-bit adjustment around the target size [default: 1]
+      --quick-no-duplicate-jumps   Disable QuickCDC jumps based on previously seen chunks
       --seq-mode <MODE>            Mode of operation for SeqCDC algorithm [possible values: increasing, decreasing]
       --min <MIN_CHUNK_SIZE>       Minimum chunk size (in KB)
       --avg <AVG_CHUNK_SIZE>       Average chunk size (in KB)
