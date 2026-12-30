@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(ValueEnum, Deserialize, Debug, Copy, Clone)]
 #[serde(rename_all(deserialize = "kebab-case"))]
@@ -48,7 +48,7 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
     };
     let sizes = ChunkerConfig::new(bytes(args.min)?, bytes(args.avg)?, bytes(args.max)?);
     let sizes = sizes.map_err(|error| {
-        let message = format!("invalid chunk sizes: {error}");
+        let message = format!("invalid chunk sizes (in bytes): {error}");
         io::Error::new(io::ErrorKind::InvalidInput, message)
     })?;
     let params = SizeParams::from(sizes);
@@ -68,11 +68,9 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Fast => FastChunker::new(params).into(),
         CliChunker::Quick => {
             let mut config = QuickCdcConfig::new(sizes);
-            config.skip_bytes = args
-                .quick_jump
-                .map(bytes)
-                .transpose()?
-                .unwrap_or(sizes.min());
+            if let Some(jump) = args.quick_jump {
+                config.skip_bytes = bytes(jump)?;
+            }
             config.normalization_bits = args.quick_normalization;
             config.duplicate_jumps = !args.quick_no_duplicate_jumps;
             QuickChunker::new(config)
@@ -81,6 +79,20 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         }
     };
     Ok(chunker)
+}
+
+/// Rejects a report path that leads to the dataset, also through a symbolic or hard link.
+fn check_report_is_not_dataset(report: &Path, dataset: &Path) -> io::Result<()> {
+    if report.exists() && same_file::is_same_file(report, dataset)? {
+        let message = format!(
+            "cannot write report '{}' because it points to the input dataset '{}'. \
+             Choose a different directory with --report-path.",
+            report.display(),
+            dataset.display()
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    }
+    Ok(())
 }
 
 fn default_quick_normalization() -> u8 {
@@ -344,9 +356,11 @@ impl Cli {
                 dataset_name,
             } => {
                 let dataset = Dataset::new(dataset_path, dataset_name)?;
+                let report = args.report_path.join("dedup-ratio.csv");
+                check_report_is_not_dataset(&report, Path::new(dataset_path))?;
 
                 let measurement = fixture.measure(&dataset, chunker)?;
-                measurement.write_to_csv(args.report_path.join("dedup-ratio.csv"))?
+                measurement.write_to_csv(report)?
             }
 
             Commands::RunConfig => println!("should choose another command"),

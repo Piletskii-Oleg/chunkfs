@@ -1,7 +1,11 @@
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn dedup_ratio(dir: &Path) -> Output {
+use common::workdir;
+
+fn dedup_ratio(report_dir: &Path, dataset: &Path, name: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_chunkfscli"))
         .args([
             "--database",
@@ -9,45 +13,86 @@ fn dedup_ratio(dir: &Path) -> Output {
             "--hasher",
             "sha256",
             "--chunker",
-            "rabin",
+            "fixed-size",
             "--min",
-            "2",
+            "1",
             "--avg",
-            "8",
+            "1",
             "--max",
-            "64",
+            "1",
             "--report-path",
         ])
-        .arg(dir.join("report"))
+        .arg(report_dir)
         .args(["dedup-ratio", "--dataset-path"])
-        .arg(dir.join("input"))
-        .args(["--dataset-name", "dedup"])
+        .arg(dataset)
+        .args(["--dataset-name", name])
         .output()
         .unwrap()
 }
 
 #[test]
 fn dedup_ratio_appends_its_report_to_a_file_in_the_report_directory() {
-    let dir = std::env::temp_dir().join(format!("chunkfs-dedup-ratio-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("report")).unwrap();
-    let data: Vec<u8> = (0..100_003).map(|i| (i % 251) as u8).collect();
-    std::fs::write(dir.join("input"), data).unwrap();
+    let dir = workdir();
+    let (report_dir, dataset) = (dir.path().join("report"), dir.path().join("input"));
+    std::fs::write(&dataset, [7; 4 * 1024]).unwrap();
 
-    for _ in 0..2 {
-        let output = dedup_ratio(&dir);
+    let names = ["four equal blocks", "name, with a comma"];
+    for name in names {
+        let output = dedup_ratio(&report_dir, &dataset, name);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
     }
 
-    let report = std::fs::read_to_string(dir.join("report/dedup-ratio.csv")).unwrap();
-    let lines: Vec<&str> = report.lines().collect();
-    assert_eq!(lines.len(), 3, "a header and one row per run:\n{report}");
-    assert!(lines[0].contains("dedup_ratio"), "{report}");
-    assert!(
-        lines[1..].iter().all(|line| line.contains("dedup")),
-        "{report}"
-    );
+    let mut report = csv::Reader::from_path(report_dir.join("dedup-ratio.csv")).unwrap();
+    let headers = report.headers().unwrap().clone();
+    let column = |name: &str| headers.iter().position(|header| header == name).unwrap();
+    let (name, ratio) = (column("name"), column("dedup_ratio"));
+    let rows: Vec<(String, f64)> = report
+        .records()
+        .map(|row| row.unwrap())
+        .map(|row| (row[name].to_string(), row[ratio].parse().unwrap()))
+        .collect();
+    assert_eq!(rows, names.map(|name| (name.to_string(), 4.0)));
+}
 
-    std::fs::remove_dir_all(dir).unwrap();
+fn assert_dataset_is_kept(report_dir: &Path, dataset: &Path) {
+    let before = std::fs::read(dataset).unwrap();
+    let output = dedup_ratio(report_dir, dataset, "dedup");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let report = report_dir.join("dedup-ratio.csv");
+    for part in [
+        report.to_str().unwrap(),
+        dataset.to_str().unwrap(),
+        "--report-path",
+    ] {
+        assert!(stderr.contains(part), "{part}: {stderr}");
+    }
+    assert!(std::fs::read(dataset).unwrap() == before, "dataset changed");
+}
+
+#[test]
+fn a_report_path_equal_to_the_dataset_is_rejected() {
+    let dir = workdir();
+    let report_dir = dir.path().join("report");
+    let dataset = report_dir.join("dedup-ratio.csv");
+    std::fs::rename(dir.path().join("input"), &dataset).unwrap();
+    assert_dataset_is_kept(&report_dir, &dataset);
+}
+
+#[test]
+fn a_report_hard_linked_to_the_dataset_is_rejected() {
+    let dir = workdir();
+    let (report_dir, dataset) = (dir.path().join("report"), dir.path().join("input"));
+    std::fs::hard_link(&dataset, report_dir.join("dedup-ratio.csv")).unwrap();
+    assert_dataset_is_kept(&report_dir, &dataset);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_symlinked_to_the_dataset_is_rejected() {
+    let dir = workdir();
+    let (report_dir, dataset) = (dir.path().join("report"), dir.path().join("input"));
+    std::os::unix::fs::symlink(&dataset, report_dir.join("dedup-ratio.csv")).unwrap();
+    assert_dataset_is_kept(&report_dir, &dataset);
 }

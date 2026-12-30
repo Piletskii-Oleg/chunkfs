@@ -1,11 +1,15 @@
 extern crate chunkfs;
 
-use std::io;
+use std::process::ExitCode;
 
 use clap::Parser;
 
-fn main() -> io::Result<()> {
-    let cli = chunkfscli::cli::Cli::parse();
-
-    cli.start()
+fn main() -> ExitCode {
+    match chunkfscli::cli::Cli::parse().start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
