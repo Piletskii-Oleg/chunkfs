@@ -1,6 +1,6 @@
 #![cfg(feature = "bench")]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 use chunkfs::bench::generator::{DatasetGenerator, DatasetKind, SeededGenerator, SeededParameters};
@@ -28,7 +28,10 @@ fn same_seed_and_parameters_reproduce_every_mode_independently_of_paths_and_call
             params.dedup_percentage = 37;
             params.block_size = 512;
             let dataset = SeededGenerator::new(seed).generate(params).unwrap();
-            assert_eq!(dataset.size, original.len());
+            assert_eq!(
+                dataset.size,
+                std::fs::metadata(&dataset.path).unwrap().len() as usize
+            );
             std::fs::read(dataset.path).unwrap()
         };
         let a = generate(format!("{index}-a"), 42);
@@ -72,12 +75,45 @@ fn duplication_percentage_controls_the_exact_number_of_intentionally_reused_bloc
         let dataset = SeededGenerator::new(42).generate(params).unwrap();
         let bytes = std::fs::read(dataset.path).unwrap();
         let chunks: Vec<_> = bytes.chunks(256).collect();
-        assert_eq!(
-            chunks[1..].iter().filter(|&&b| b == chunks[0]).count(),
-            usize::from(percentage)
-        );
-        let distinct: HashSet<_> = chunks.into_iter().collect();
-        assert_eq!(distinct.len(), 101 - usize::from(percentage));
+        let distinct: HashSet<_> = chunks.iter().copied().collect();
+        assert_eq!(chunks.len() - distinct.len(), usize::from(percentage));
+    }
+}
+
+#[test]
+fn duplicate_blocks_reuse_multiple_previous_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut params = SeededParameters::new(
+        dir.path().join("distributed-duplicates"),
+        256 * 16 * 1024,
+        DatasetKind::Random,
+    );
+    params.block_size = 16 * 1024;
+    params.dedup_percentage = 50;
+    let dataset = SeededGenerator::new(42).generate(params).unwrap();
+    let bytes = std::fs::read(dataset.path).unwrap();
+    let mut counts = HashMap::new();
+    for block in bytes.chunks(16 * 1024) {
+        *counts.entry(block).or_insert(0) += 1;
+    }
+    assert_eq!(counts.len(), 129);
+    assert!(counts.values().filter(|&&count| count > 1).count() > 1);
+}
+
+#[test]
+fn duplicate_partial_tail_copies_the_prefix_of_a_previous_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut params = SeededParameters::new(
+        dir.path().join("partial-duplicate"),
+        17 * 256 + 37,
+        DatasetKind::Random,
+    );
+    params.block_size = 256;
+    params.dedup_percentage = 100;
+    let dataset = SeededGenerator::new(42).generate(params).unwrap();
+    let bytes = std::fs::read(dataset.path).unwrap();
+    for block in bytes.chunks(256) {
+        assert_eq!(block, &bytes[..block.len()]);
     }
 }
 
@@ -101,42 +137,118 @@ fn repetitive_mode_repeats_a_motif_inside_each_block() {
 }
 
 #[test]
-fn incremental_changes_are_local_and_zero_edits_preserve_the_source_prefix() {
+fn incremental_edits_shift_the_entire_suffix_across_blocks() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");
-    let data: Vec<_> = (0..8192).map(|i| (i % 251) as u8).collect();
+    let data: Vec<u8> = (0..=200).collect();
     std::fs::write(&source, &data).unwrap();
-    for percent in [0, 10, 100] {
-        let dataset = SeededGenerator::new(7)
-            .generate(SeededParameters::new(
-                dir.path().join(format!("edited-{percent}")),
-                data.len(),
-                DatasetKind::Incremental {
-                    source: source.clone(),
-                    edit_percentage: percent,
-                },
-            ))
-            .unwrap();
+    let mut lengths = HashSet::new();
+    for seed in 0..32 {
+        let mut params = SeededParameters::new(
+            dir.path().join(format!("edited-{seed}")),
+            200,
+            DatasetKind::Incremental {
+                source: source.clone(),
+                edit_percentage: 10,
+            },
+        );
+        params.block_size = 7;
+        let dataset = SeededGenerator::new(seed).generate(params).unwrap();
         let output = std::fs::read(dataset.path).unwrap();
-        if percent == 0 {
-            assert_eq!(output, data);
-        } else {
-            for (original, edited) in data.chunks(4096).zip(output.chunks(4096)) {
-                let first = original
-                    .iter()
-                    .zip(edited)
-                    .position(|(a, b)| a != b)
-                    .unwrap();
-                let last = original
-                    .iter()
-                    .zip(edited)
-                    .rposition(|(a, b)| a != b)
-                    .unwrap();
-                assert!(last - first < (4096 * usize::from(percent) / 100).max(1));
-            }
-        }
+        assert_eq!(dataset.size, output.len());
+        lengths.insert(output.len());
+        // Exactly one 20-byte edit to the requested 200-byte prefix.
+        assert!((0..=180).any(|pos| {
+            let suffix = match output.len() {
+                220 => &data[pos..200],
+                180 | 200 => &data[pos + 20..200],
+                _ => return false,
+            };
+            output[..pos] == data[..pos]
+                && output.ends_with(suffix)
+                && (output.len() != 200 || output[pos..pos + 20] != data[pos..pos + 20])
+        }));
     }
+    assert_eq!(lengths, HashSet::from([180, 200, 220]));
     assert_eq!(std::fs::read(source).unwrap(), data);
+}
+
+#[test]
+fn incremental_edits_are_independent_of_block_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let data: Vec<u8> = (0..10003).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&source, &data).unwrap();
+    let generate = |block_size, edit_count, edit_percentage| {
+        let mut params = SeededParameters::new(
+            dir.path()
+                .join(format!("{block_size}-{edit_count}-{edit_percentage}")),
+            data.len(),
+            DatasetKind::Incremental {
+                source: source.clone(),
+                edit_percentage,
+            },
+        );
+        params.block_size = block_size;
+        params.edit_count = edit_count;
+        let dataset = SeededGenerator::new(42).generate(params).unwrap();
+        std::fs::read(dataset.path).unwrap()
+    };
+    assert_eq!(generate(7, 0, 10), data);
+    assert_eq!(generate(4096, 3, 0), data);
+    for percent in [1, 10, 100] {
+        let expected = generate(16384, 7, percent);
+        assert_ne!(expected, data);
+        assert_eq!(generate(13, 7, percent), expected);
+        assert_eq!(generate(4096, 7, percent), expected);
+    }
+}
+
+#[test]
+fn reported_edits_describe_the_transition_in_source_coordinates() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let data: Vec<u8> = (0..10003).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&source, &data).unwrap();
+    let mut params = SeededParameters::new(
+        dir.path().join("edited"),
+        data.len(),
+        DatasetKind::Incremental {
+            source,
+            edit_percentage: 10,
+        },
+    );
+    params.edit_count = 20;
+    params.block_size = 13;
+    let generator = SeededGenerator::new(42);
+    let (dataset, edits) = generator.generate_with_edits(params.clone()).unwrap();
+    let output = std::fs::read(dataset.path).unwrap();
+    assert_eq!(edits.len(), params.edit_count);
+    assert!(edits.iter().any(|e| e.removed == 0));
+    assert!(edits.iter().any(|e| e.inserted == 0));
+    assert!(edits.iter().any(|e| e.removed == e.inserted));
+
+    let mut old = 0;
+    let mut new = 0;
+    for edit in edits {
+        let unchanged = edit.offset - old;
+        assert_eq!(&data[old..edit.offset], &output[new..new + unchanged]);
+        new += unchanged;
+        assert_eq!(edit.removed.max(edit.inserted), 50);
+        if edit.removed == edit.inserted {
+            assert_ne!(
+                &data[edit.offset..edit.offset + edit.removed],
+                &output[new..new + edit.inserted]
+            );
+        }
+        old = edit.offset + edit.removed;
+        new += edit.inserted;
+    }
+    assert_eq!(&data[old..], &output[new..]);
+
+    params.path = dir.path().join("plain");
+    let plain = generator.generate(params).unwrap();
+    assert_eq!(std::fs::read(plain.path).unwrap(), output);
 }
 
 #[test]
@@ -168,6 +280,16 @@ fn invalid_parameters_and_short_sources_do_not_create_output() {
             edit_percentage: 101,
         },
     ));
+    let mut too_many = SeededParameters::new(
+        &output,
+        3,
+        DatasetKind::Incremental {
+            source: dir.path().join("source"),
+            edit_percentage: 1,
+        },
+    );
+    too_many.edit_count = 2;
+    invalid.push(too_many);
     for params in invalid {
         assert_eq!(
             SeededGenerator::new(0).generate(params).unwrap_err().kind(),

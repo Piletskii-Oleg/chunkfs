@@ -263,7 +263,7 @@ where
         self.storage.full_dedup_ratio()
     }
 
-    /// Returns average chunk size in the storage.
+    /// Returns the average chunk size in bytes, or 0 if the database is empty.
     pub fn average_chunk_size(&self) -> usize {
         self.storage.average_chunk_size()
     }

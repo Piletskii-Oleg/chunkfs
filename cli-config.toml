@@ -6,8 +6,8 @@ hasher = "sha256"
 # Chunking algorithm
 chunker = "ultra"
 
-# uncomment for SeqCDC usage
-# seq_mode = "increasing"
+# Required for SeqCDC (chunker = "seq"). Choose "increasing" or "decreasing".
+# seq-mode = "increasing"
 
 # Minimum chunk size (in KB)
 min = 4

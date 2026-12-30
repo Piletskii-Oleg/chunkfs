@@ -133,6 +133,20 @@ fn non_iterable_database_can_be_used_with_fs() {
 }
 
 #[test]
+fn average_chunk_size_tracks_stored_chunks() {
+    let mut fs = create_cdc_filesystem(HashMap::new(), SimpleHasher);
+    assert_eq!(fs.average_chunk_size(), 0);
+
+    let mut handle = fs.create_file("file", FSChunker::new(4)).unwrap();
+    fs.write_to_file(&mut handle, b"abcde").unwrap();
+    fs.close_file(handle).unwrap();
+    assert_eq!(fs.average_chunk_size(), 2);
+
+    fs.clear_database().unwrap();
+    assert_eq!(fs.average_chunk_size(), 0);
+}
+
+#[test]
 fn dedup_ratio_is_correct_for_fixed_size_chunker() {
     let mut fs = create_cdc_filesystem(HashMap::new(), SimpleHasher);
 

@@ -57,9 +57,12 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Super => SuperChunker::new(params).into(),
         CliChunker::Rabin => RabinChunker::new(params).into(),
         CliChunker::Seq => {
-            let mode = args
-                .seq_mode
-                .expect("SeqCDC selected but 'seq-mode' parameter is missing");
+            let mode = args.seq_mode.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "SeqCDC requires 'seq-mode' set to 'increasing' or 'decreasing'",
+                )
+            })?;
             SeqChunker::new(mode.into(), params, seq::Config::default()).into()
         }
         CliChunker::Ultra => UltraChunker::new(params).into(),
@@ -93,6 +96,17 @@ fn check_report_is_not_dataset(report: &Path, dataset: &Path) -> io::Result<()> 
         return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     }
     Ok(())
+}
+
+fn measurement_dataset(path: &str, name: &str) -> io::Result<Dataset> {
+    let dataset = Dataset::new(path, name)?;
+    if dataset.size == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("dataset '{path}' is empty"),
+        ));
+    }
+    Ok(dataset)
 }
 
 fn default_quick_normalization() -> u8 {
@@ -307,7 +321,7 @@ impl Cli {
                 fill_paths,
                 adjustment,
             } => {
-                let dataset = Dataset::new(dataset_path, dataset_name)?;
+                let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
                 let mut distributions = Vec::with_capacity(*count);
                 let adjustment = adjustment.unwrap_or_else(|| 1000);
@@ -355,7 +369,7 @@ impl Cli {
                 dataset_path,
                 dataset_name,
             } => {
-                let dataset = Dataset::new(dataset_path, dataset_name)?;
+                let dataset = measurement_dataset(dataset_path, dataset_name)?;
                 let report = args.report_path.join("dedup-ratio.csv");
                 check_report_is_not_dataset(&report, Path::new(dataset_path))?;
 

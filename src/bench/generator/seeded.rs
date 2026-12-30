@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 use rand::rngs::StdRng;
 use rand::{Rng, RngCore, SeedableRng};
@@ -14,10 +14,10 @@ pub enum DatasetKind {
     Random,
     /// Blocks containing a repeating, seeded 64-byte motif.
     Repetitive,
-    /// A prefix of a real file with local replacements and balanced insertions/deletions.
+    /// Edit a source prefix. Inserts and deletions shift the suffix and can change output size.
     Incremental {
         source: PathBuf,
-        /// Percentage of each block occupied by the local edit region, in 0..=100.
+        /// Percentage of the source prefix to edit, in 0..=100 (at least one byte if positive).
         edit_percentage: u8,
     },
 }
@@ -26,9 +26,14 @@ pub enum DatasetKind {
 #[derive(Clone, Debug)]
 pub struct SeededParameters {
     pub path: PathBuf,
+    /// For incremental input, the number of source bytes before edits.
     pub size: usize,
+    /// Number of local edits per incremental file, independent of block size.
+    /// Zero disables edits. With a positive percentage, each edit needs at least one byte
+    /// of the edit budget. Empty input and zero percent always produce no edits.
+    pub edit_count: usize,
     pub kind: DatasetKind,
-    /// Percentage of blocks after the first intentionally copied from the first block.
+    /// Percentage of blocks after the first copied from a uniformly chosen previous block.
     /// This is a generation parameter, not the measured CDC deduplication ratio.
     pub dedup_percentage: u8,
     pub block_size: usize,
@@ -40,6 +45,7 @@ impl SeededParameters {
             path: path.into(),
             size,
             kind,
+            edit_count: 1,
             dedup_percentage: 0,
             block_size: 4096,
         }
@@ -56,7 +62,7 @@ pub struct SeededGenerator {
 enum Input {
     Random,
     Repetitive,
-    Incremental(File, u8),
+    Incremental(File),
 }
 
 impl SeededGenerator {
@@ -69,6 +75,7 @@ impl SeededGenerator {
         file: File,
         params: &SeededParameters,
         mut input: Input,
+        edits: &[Edit],
     ) -> io::Result<()> {
         let mut writer = BufWriter::new(file);
         let mut rng = StdRng::seed_from_u64(self.seed);
@@ -80,11 +87,22 @@ impl SeededGenerator {
             .try_reserve_exact(params.size.min(params.block_size))
             .map_err(io::Error::other)?;
         buffer.resize(params.size.min(params.block_size), 0);
-        let mut first = Vec::new();
-        let mut written = 0;
+        // Keep block history separate from the output, which incremental edits may shift.
+        let dir = params
+            .path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut history = (copies > 0)
+            .then(|| tempfile::tempfile_in(dir))
+            .transpose()?;
+        let mut source_offset = 0;
+        // Keep edit payloads independent of block-level duplication decisions.
+        let mut edit_rng = StdRng::seed_from_u64(self.seed);
+        let mut pending = edits;
 
         for index in 0..count {
-            let len = params.block_size.min(params.size - written);
+            let len = params.block_size.min(params.size - source_offset);
             let block = &mut buffer[..len];
             match &mut input {
                 Input::Random => rng.fill_bytes(block),
@@ -95,32 +113,44 @@ impl SeededGenerator {
                         block[i] = block[i % motif_len];
                     }
                 }
-                Input::Incremental(source, edit_percentage) => {
-                    source.read_exact(block)?;
-                    edit_region(block, *edit_percentage, &mut rng);
-                }
+                Input::Incremental(source) => source.read_exact(block)?,
             }
-            if index == 0 {
-                first.extend_from_slice(block);
+            let duplicate = if index == 0 {
+                false
             } else {
-                let duplicate = rng.random_range(0..candidates) < copies;
+                let selected = rng.random_range(0..candidates) < copies;
                 candidates -= 1;
+                selected
+            };
+            if let Some(history) = &mut history {
                 if duplicate {
                     copies -= 1;
-                    block.copy_from_slice(&first[..len]);
+                    let previous = rng.random_range(0..index);
+                    history.seek(SeekFrom::Start((previous * params.block_size) as u64))?;
+                    history.read_exact(block)?;
                 }
+                history.seek(SeekFrom::Start(source_offset as u64))?;
+                history.write_all(block)?;
             }
-            writer.write_all(block)?;
-            written += len;
+            write_edited_block(
+                &mut writer,
+                block,
+                source_offset,
+                &mut pending,
+                &mut edit_rng,
+            )?;
+            source_offset += len;
         }
         writer.flush()
     }
-}
 
-impl DatasetGenerator for SeededGenerator {
-    type Parameters = SeededParameters;
-
-    fn generate(&self, params: Self::Parameters) -> io::Result<Dataset> {
+    /// Return the dataset and the ordered, non-overlapping edits to its source prefix.
+    /// Random and repetitive inputs have no edits. Block duplication is a separate
+    /// transformation: set `dedup_percentage` to zero to track all changes to the source.
+    pub fn generate_with_edits(
+        &self,
+        params: SeededParameters,
+    ) -> io::Result<(Dataset, Vec<Edit>)> {
         if params.block_size == 0 || params.dedup_percentage > 100 {
             return Err(invalid(
                 "block_size must be positive and dedup_percentage in 0..=100",
@@ -135,9 +165,9 @@ impl DatasetGenerator for SeededGenerator {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| invalid("output path must name a file"))?;
-        let input = match &params.kind {
-            DatasetKind::Random => Input::Random,
-            DatasetKind::Repetitive => Input::Repetitive,
+        let (input, edits) = match &params.kind {
+            DatasetKind::Random => (Input::Random, Vec::new()),
+            DatasetKind::Repetitive => (Input::Repetitive, Vec::new()),
             DatasetKind::Incremental {
                 source,
                 edit_percentage,
@@ -153,7 +183,9 @@ impl DatasetGenerator for SeededGenerator {
                         "source must be a regular file containing at least size bytes",
                     ));
                 }
-                Input::Incremental(file, *edit_percentage)
+                let edits =
+                    plan_edits(params.size, *edit_percentage, params.edit_count, self.seed)?;
+                (Input::Incremental(file), edits)
             }
         };
         // create_new also protects a source reached through a symlink or hard link.
@@ -161,11 +193,19 @@ impl DatasetGenerator for SeededGenerator {
             .write(true)
             .create_new(true)
             .open(&params.path)?;
-        if let Err(error) = self.write_dataset(file, &params, input) {
+        if let Err(error) = self.write_dataset(file, &params, input, &edits) {
             let _ = std::fs::remove_file(&params.path);
             return Err(error);
         }
-        Dataset::new(path, name)
+        Ok((Dataset::new(path, name)?, edits))
+    }
+}
+
+impl DatasetGenerator for SeededGenerator {
+    type Parameters = SeededParameters;
+
+    fn generate(&self, params: Self::Parameters) -> io::Result<Dataset> {
+        self.generate_with_edits(params).map(|(dataset, _)| dataset)
     }
 }
 
@@ -173,29 +213,85 @@ fn percentage(value: usize, percent: u8) -> usize {
     value / 100 * usize::from(percent) + value % 100 * usize::from(percent) / 100
 }
 
-fn edit_region(block: &mut [u8], percent: u8, rng: &mut StdRng) {
-    if percent == 0 || block.is_empty() {
-        return;
+/// A single edit in byte coordinates of the original source prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edit {
+    /// Start of the edit, before any shifts caused by preceding edits.
+    pub offset: usize,
+    /// Number of source bytes removed (zero for insertions).
+    pub removed: usize,
+    /// Number of new bytes written (zero for deletions, equal to removed for replacements).
+    pub inserted: usize,
+}
+
+fn plan_edits(size: usize, percent: u8, count: usize, seed: u64) -> io::Result<Vec<Edit>> {
+    if size == 0 || percent == 0 || count == 0 {
+        return Ok(Vec::new());
     }
-    let len = percentage(block.len(), percent).max(1);
-    let start = rng.random_range(0..=block.len() - len);
-    let region = &mut block[start..start + len];
-    let shift = rng.random_range(1..=len);
-    match rng.random_range(0..3) {
-        0 => {
-            for byte in region {
+    let budget = percentage(size, percent).max(1);
+    if count > budget {
+        return Err(invalid("edit_count exceeds the number of bytes to edit"));
+    }
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut edits = Vec::new();
+    edits.try_reserve_exact(count).map_err(io::Error::other)?;
+    // One edit per disjoint source interval keeps offsets in original file order.
+    let mut start = 0;
+    for i in 0..count {
+        let end = start + size / count + usize::from(i < size % count);
+        let length = budget / count + usize::from(i < budget % count);
+        let offset = rng.random_range(start..=end - length);
+        let (removed, inserted) = match rng.random_range(0..3) {
+            0 => (0, length),
+            1 => (length, 0),
+            _ => (length, length),
+        };
+        edits.push(Edit {
+            offset,
+            removed,
+            inserted,
+        });
+        start = end;
+    }
+    Ok(edits)
+}
+
+fn write_edited_block(
+    writer: &mut impl Write,
+    block: &mut [u8],
+    source_offset: usize,
+    pending: &mut &[Edit],
+    rng: &mut StdRng,
+) -> io::Result<()> {
+    let len = block.len();
+    // Offsets always refer to the unedited input, even across block boundaries.
+    let mut cursor = 0;
+    while let Some(edit) = pending.first() {
+        if edit.offset >= source_offset + len {
+            break;
+        }
+        let start = edit.offset.saturating_sub(source_offset);
+        writer.write_all(&block[cursor..start])?;
+        let edit_end = edit.offset + edit.removed;
+        let end = (edit_end - source_offset).min(len);
+        if edit.removed == 0 {
+            for _ in 0..edit.inserted {
+                writer.write_all(&[rng.random()])?;
+            }
+        } else if edit.inserted > 0 {
+            // Replacements preserve length, even when split across blocks.
+            for byte in &mut block[start..end] {
                 *byte = byte.wrapping_add(rng.random_range(1..=255));
             }
+            writer.write_all(&block[start..end])?;
         }
-        1 => {
-            region.copy_within(..len - shift, shift);
-            rng.fill_bytes(&mut region[..shift]);
+        cursor = end;
+        if edit_end > source_offset + len {
+            break;
         }
-        _ => {
-            region.copy_within(shift.., 0);
-            rng.fill_bytes(&mut region[len - shift..]);
-        }
+        *pending = &pending[1..];
     }
+    writer.write_all(&block[cursor..])
 }
 
 fn invalid(message: &'static str) -> io::Error {
