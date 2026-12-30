@@ -18,8 +18,13 @@ pub struct QuickCdcConfig {
     pub skip_bytes: usize,
     /// Mask bits added before `sizes.avg()` and removed afterwards; zero gives plain BSW.
     pub normalization_bits: u8,
+    /// Bytes at each end of a chunk that identify it in the index; in `1..=8`, at most
+    /// `sizes.min()`.
     pub feature_bytes: u8,
+    /// Entries kept in each of the front and end indexes. Both are cleared when a new entry would
+    /// exceed it. Must be positive.
     pub index_capacity: usize,
+    /// Jump to the predicted end of a chunk whose front and end match a chunk seen before.
     pub duplicate_jumps: bool,
 }
 

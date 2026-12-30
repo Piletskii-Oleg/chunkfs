@@ -36,11 +36,8 @@ fn compare(c: &mut Criterion) {
     params.block_size = 16 * 1024;
     let dataset = SeededGenerator::new(42).generate(params).unwrap();
     let data = std::fs::read(dataset.path).unwrap();
-    let sizes = SizeParams {
-        min: 2048,
-        avg: 8192,
-        max: 65536,
-    };
+    let config = ChunkerConfig::new(2048, 8192, 65536).unwrap();
+    let sizes = SizeParams::from(config);
     let mut group = c.benchmark_group("chunking-only");
     group.throughput(Throughput::Bytes(data.len() as u64));
     bench(&mut group, "FastCDC", &data, || FastChunker::new(sizes));
@@ -49,8 +46,7 @@ fn compare(c: &mut Criterion) {
         gear::GearReference::new(sizes)
     });
     bench(&mut group, "QuickCDC", &data, || {
-        let sizes = ChunkerConfig::try_from(sizes).unwrap();
-        QuickChunker::new(QuickCdcConfig::new(sizes)).unwrap()
+        QuickChunker::new(QuickCdcConfig::new(config)).unwrap()
     });
     group.finish();
 }

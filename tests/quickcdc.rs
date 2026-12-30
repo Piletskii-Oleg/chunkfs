@@ -231,19 +231,24 @@ fn segmented_buffers_match_whole_input_with_random_repeated_and_low_entropy_data
 fn config_round_trips_and_invalid_values_are_rejected_before_chunking() {
     let cfg = config();
     let json = serde_json::to_string(&cfg).unwrap();
-    assert!(
-        json.starts_with(r#"{"sizes":{"min":64,"avg":256,"max":1024},"#),
-        "{json}"
+    let value = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(
+        value["sizes"],
+        serde_json::json!({"min": 64, "avg": 256, "max": 1024})
     );
     assert_eq!(serde_json::from_str::<QuickCdcConfig>(&json).unwrap(), cfg);
     let mut cases = Vec::new();
-    for change in 0..5 {
+    for change in 0..6 {
         let mut cfg = cfg.clone();
         match change {
             0 => cfg.skip_bytes = cfg.sizes.min() + 1,
             1 => cfg.normalization_bits = 255,
             2 => cfg.feature_bytes = 0,
             3 => cfg.feature_bytes = 9,
+            4 => {
+                cfg = QuickCdcConfig::new(ChunkerConfig::new(2, 256, 1024).unwrap());
+                cfg.feature_bytes = 3;
+            }
             _ => cfg.index_capacity = 0,
         }
         cases.push(cfg);
@@ -252,12 +257,13 @@ fn config_round_trips_and_invalid_values_are_rejected_before_chunking() {
         assert!(QuickChunker::new(cfg).is_err());
     }
     for (min, message) in [
-        (r#""min":0"#, "min must be greater than 0"),
-        (r#""min":512"#, "min 512 > avg 256"),
-        (r#""min":-1"#, ""),
+        (0, "min must be greater than 0"),
+        (512, "min 512 > avg 256"),
+        (-1, ""),
     ] {
-        let invalid = json.replace(r#""min":64"#, min);
-        let error = serde_json::from_str::<QuickCdcConfig>(&invalid).unwrap_err();
+        let mut invalid = value.clone();
+        invalid["sizes"]["min"] = min.into();
+        let error = serde_json::from_value::<QuickCdcConfig>(invalid).unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
     }
 }
