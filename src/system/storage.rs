@@ -227,7 +227,7 @@ where
         (self.size_written as f64) / (self.full_dedup_size() as f64 + key_size as f64)
     }
 
-    /// Returns average chunk size in the storage.
+    /// Returns the average chunk size in bytes, or 0 if the database is empty.
     pub fn average_chunk_size(&self) -> usize {
         let (count, size) = self
             .database
@@ -240,7 +240,7 @@ where
                 (count + 1, size + chunk_size)
             });
 
-        size / count
+        size.checked_div(count).unwrap_or(0)
     }
 
     pub fn full_cdc_dedup_ratio(&self) -> f64 {

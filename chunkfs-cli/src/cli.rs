@@ -85,6 +85,17 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
     Ok(chunker)
 }
 
+fn measurement_dataset(path: &str, name: &str) -> io::Result<Dataset> {
+    let dataset = Dataset::new(path, name)?;
+    if dataset.size == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("dataset '{path}' is empty"),
+        ));
+    }
+    Ok(dataset)
+}
+
 fn default_quick_normalization() -> u8 {
     1
 }
@@ -297,7 +308,7 @@ impl Cli {
                 fill_paths,
                 adjustment,
             } => {
-                let dataset = Dataset::new(dataset_path, dataset_name)?;
+                let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
                 let mut distributions = Vec::with_capacity(*count);
                 let adjustment = adjustment.unwrap_or_else(|| 1000);
@@ -345,7 +356,7 @@ impl Cli {
                 dataset_path,
                 dataset_name,
             } => {
-                let dataset = Dataset::new(dataset_path, dataset_name)?;
+                let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
                 let measurement = fixture.measure(&dataset, chunker)?;
                 measurement.write_to_csv(&args.report_path)?
