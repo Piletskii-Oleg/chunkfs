@@ -1,3 +1,28 @@
+mod registry;
+pub use registry::{ChunkerRegistry, RegistryError};
+
+fn register_chunkers(registry: &mut ChunkerRegistry) {
+    use seq::{Config, OperationMode};
+
+    registry.register("fast", |sizes| Ok(FastChunker::new(sizes.into()).into()));
+    registry.register("fixed", |sizes| Ok(FSChunker::new(sizes.avg()).into()));
+    registry.register("leap", |sizes| Ok(LeapChunker::new(sizes.into()).into()));
+    registry.register("quick", |sizes| {
+        QuickChunker::new(QuickCdcConfig::new(sizes))
+            .map(Into::into)
+            .map_err(RegistryError::InvalidConfig)
+    });
+    registry.register("rabin", |sizes| Ok(RabinChunker::new(sizes.into()).into()));
+    registry.register("seq-inc", |sizes| {
+        Ok(SeqChunker::new(OperationMode::Increasing, sizes.into(), Config::default()).into())
+    });
+    registry.register("seq-dec", |sizes| {
+        Ok(SeqChunker::new(OperationMode::Decreasing, sizes.into(), Config::default()).into())
+    });
+    registry.register("super", |sizes| Ok(SuperChunker::new(sizes.into()).into()));
+    registry.register("ultra", |sizes| Ok(UltraChunker::new(sizes.into()).into()));
+}
+
 pub use cdc_chunkers::SizeParams;
 
 pub use config::{ChunkerConfig, ChunkerConfigError};
