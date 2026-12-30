@@ -33,12 +33,24 @@ impl MeasureResult {
     /// * If it exists, appends the measurements.
     /// * An exclusive file lock keeps concurrent writers from losing rows or repeating the header.
     pub fn write_to_csv<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
-        // Windows can lock only a file opened for reading or full writing, not for appending alone.
-        let file = File::options()
-            .read(true)
+        self.append_to_csv(Self::open_csv(path)?)
+    }
+
+    /// Opens a csv file for [`append_to_csv`](Self::append_to_csv), creating it if it does not
+    /// exist and keeping its contents if it does.
+    pub fn open_csv<P: AsRef<Path>>(path: P) -> io::Result<File> {
+        File::options()
+            // Windows can lock only a file opened for reading or full writing, not for appending
+            // alone. Elsewhere a report may be write-only.
+            .read(cfg!(windows))
             .append(true)
             .create(true)
-            .open(path)?;
+            .open(path)
+    }
+
+    /// Does the same as [`write_to_csv`](Self::write_to_csv) for a file opened with
+    /// [`open_csv`](Self::open_csv), so that the caller can check the file before the write.
+    pub fn append_to_csv(&self, file: File) -> io::Result<()> {
         // Held until `writer` drops the file, after the flush.
         file.lock()?;
         let is_empty = file.metadata()?.len() == 0;

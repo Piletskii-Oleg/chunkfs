@@ -96,3 +96,26 @@ fn a_report_symlinked_to_the_dataset_is_rejected() {
     std::os::unix::fs::symlink(&dataset, report_dir.join("dedup-ratio.csv")).unwrap();
     assert_dataset_is_kept(&report_dir, &dataset);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_write_only_report_is_appended_to() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = workdir();
+    let (report_dir, dataset) = (dir.path().join("report"), dir.path().join("input"));
+    let report = report_dir.join("dedup-ratio.csv");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&report, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    std::fs::write(&report, "").unwrap();
+    set_mode(0o200);
+
+    let output = dedup_ratio(&report_dir, &dataset, "write-only");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+
+    set_mode(0o600);
+    let report = std::fs::read_to_string(&report).unwrap();
+    assert_eq!(report.lines().count(), 2, "{report}");
+}
