@@ -31,14 +31,20 @@ impl MeasureResult {
     /// # Behavior
     /// * If the file does not exist, creates it and writes the measurements.
     /// * If it exists, appends the measurements.
+    /// * An exclusive file lock keeps concurrent writers from losing rows or repeating the header.
     pub fn write_to_csv<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
-        let mut writer = match File::options().append(true).open(&path) {
-            Ok(file) => csv::WriterBuilder::new()
-                .has_headers(false)
-                .from_writer(file),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => csv::Writer::from_path(&path)?,
-            Err(e) => return Err(e),
-        };
+        // Windows can lock only a file opened for reading or full writing, not for appending alone.
+        let file = File::options()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(path)?;
+        // Held until `writer` drops the file, after the flush.
+        file.lock()?;
+        let is_empty = file.metadata()?.len() == 0;
+        let mut writer = csv::WriterBuilder::new()
+            .has_headers(is_empty)
+            .from_writer(file);
 
         let serializable = SerializableResult::new(self);
 
@@ -192,4 +198,53 @@ impl Display for Throughput {
 pub struct DedupMeasurement {
     pub name: String,
     pub dedup_ratio: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Barrier;
+
+    use super::MeasureResult;
+
+    #[test]
+    fn concurrent_first_writes_keep_every_row_under_one_header() {
+        const WRITERS: usize = 8;
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let path = dir.path().join(format!("{round}.csv"));
+            let barrier = Barrier::new(WRITERS);
+            std::thread::scope(|scope| {
+                for writer in 0..WRITERS {
+                    let (path, barrier) = (&path, &barrier);
+                    scope.spawn(move || {
+                        let result = MeasureResult {
+                            name: format!("dataset-{writer}"),
+                            ..Default::default()
+                        };
+                        barrier.wait();
+                        result.write_to_csv(path).unwrap();
+                    });
+                }
+            });
+
+            let report = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = report.lines().collect();
+            assert_eq!(lines.len(), WRITERS + 1, "{report}");
+            assert!(lines[0].starts_with("date,name,"), "{report}");
+            for writer in 0..WRITERS {
+                let name = format!(",dataset-{writer},");
+                let rows = lines.iter().filter(|line| line.contains(&name)).count();
+                assert_eq!(rows, 1, "{name}\n{report}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_existing_file_gets_a_header() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        MeasureResult::default().write_to_csv(file.path()).unwrap();
+        let report = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(report.lines().count(), 2, "{report}");
+        assert!(report.starts_with("date,name,"), "{report}");
+    }
 }
