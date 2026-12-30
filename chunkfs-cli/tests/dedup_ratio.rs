@@ -13,7 +13,7 @@ fn dedup_ratio(report_dir: &Path, dataset: &Path, name: &str) -> Output {
             "--hasher",
             "sha256",
             "--chunker",
-            "fixed-size",
+            "fixed",
             "--min",
             "1",
             "--avg",

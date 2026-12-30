@@ -3,20 +3,9 @@ mod common;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use chunkfs::chunkers::ChunkerConfig;
+use chunkfs::chunkers::{ChunkerConfig, ChunkerRegistry};
 use chunkfs::KB;
 use common::workdir;
-
-const CHUNKERS: [&str; 8] = [
-    "super",
-    "rabin",
-    "seq",
-    "ultra",
-    "leap",
-    "fixed-size",
-    "fast",
-    "quick",
-];
 
 fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_chunkfscli"))
@@ -59,7 +48,9 @@ fn assert_rejected(output: &Output, message: &str) {
 fn invalid_sizes_are_rejected_with_the_violated_bound_for_every_chunker() {
     let dir = workdir();
     let dir = dir.path();
-    for chunker in CHUNKERS {
+    let mut chunkers = ChunkerRegistry::list();
+    chunkers.push("seq");
+    for chunker in chunkers {
         for (sizes, message) in [
             (("8", "4", "16"), "min 8192 > avg 4096"),
             (("0", "8", "64"), "min must be greater than 0"),

@@ -145,7 +145,7 @@ cargo run --example generate-seeded --features bench -- /tmp/random.bin 1048576 
 CLI can be used to easily conduct measurements:
 
 ```bash
-Usage: chunkfscli [OPTIONS] --database <DATABASE> --hasher <HASHER> --chunker <CHUNKER> --min <MIN_CHUNK_SIZE> --avg <AVG_CHUNK_SIZE> --max <MAX_CHUNK_SIZE> --report-path <REPORT_PATH> <COMMAND>
+Usage: chunkfscli [OPTIONS] --database <DATABASE> --hasher <HASHER> --chunker <NAME> --min <MIN_CHUNK_SIZE> --avg <AVG_CHUNK_SIZE> --max <MAX_CHUNK_SIZE> --report-path <REPORT_PATH> <COMMAND>
 
 Commands:
   measure      Conduct some amount of measurements
@@ -154,22 +154,34 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-      --config <CONFIG>            Path to a config (exclusive)
-      --database <DATABASE>        Underlying database [possible values: hashmap]
-      --hasher <HASHER>            Hasher used for chunks [possible values: sha256, simple]
-      --chunker <CHUNKER>          Chunking algorithm [possible values: super, rabin, seq, ultra, leap, fixed-size, fast, quick]
-      --quick-jump <QUICK_JUMP>    QuickCDC minimum jump size in KB; zero disables this jump
+      --config <CONFIG>
+          Path to a config (exclusive)
+      --database <DATABASE>
+          Underlying database [possible values: hashmap]
+      --hasher <HASHER>
+          Hasher used for chunks [possible values: sha256, simple]
+      --chunker <NAME>
+          Chunking algorithm validated via ChunkerRegistry (available: fast, fixed, leap, quick, rabin, seq-dec, seq-inc, super, ultra)
+      --quick-jump <QUICK_JUMP>
+          QuickCDC minimum jump size in KB; zero disables this jump
       --quick-normalization <QUICK_NORMALIZATION>
-                                   QuickCDC mask-bit adjustment around the target size [default: 1]
-      --quick-no-duplicate-jumps   Disable QuickCDC jumps based on previously seen chunks
-      --seq-mode <MODE>            Mode of operation for SeqCDC algorithm [possible values: increasing, decreasing]
-      --min <MIN_CHUNK_SIZE>       Minimum chunk size (in KB)
-      --avg <AVG_CHUNK_SIZE>       Average chunk size (in KB)
-      --max <MAX_CHUNK_SIZE>       Maximum chunk size (in KB)
-      --report-path <REPORT_PATH>  Path to folder where report should be saved
-  -h, --help                       Print help
-  -V, --version                    Print version
-
+          QuickCDC mask-bit adjustment around the target size [default: 1]
+      --quick-no-duplicate-jumps
+          Disable QuickCDC jumps based on previously seen chunks
+      --seq-mode <MODE>
+          Mode of operation for SeqCDC algorithm (required with '--chunker seq'; or use 'seq-inc'/'seq-dec') [possible values: increasing, decreasing]
+      --min <MIN_CHUNK_SIZE>
+          Minimum chunk size (in KB)
+      --avg <AVG_CHUNK_SIZE>
+          Average chunk size (in KB)
+      --max <MAX_CHUNK_SIZE>
+          Maximum chunk size (in KB)
+      --report-path <REPORT_PATH>
+          Path to folder where report should be saved
+  -h, --help
+          Print help
+  -V, --version
+          Print version
 ```
 
 It supports two modes:

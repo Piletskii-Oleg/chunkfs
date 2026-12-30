@@ -16,7 +16,7 @@ fn assert_empty_dataset_rejected(command: &str, extra_args: &[&str]) {
             "--hasher",
             "sha256",
             "--chunker",
-            "fixed-size",
+            "fixed",
             "--min",
             "1",
             "--avg",

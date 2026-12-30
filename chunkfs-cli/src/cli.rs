@@ -1,8 +1,6 @@
 use chunkfs::bench::{CDCFixture, Dataset, MeasureResult};
-use chunkfs::chunkers::seq::OperationMode;
 use chunkfs::chunkers::{
-    seq, ChunkerConfig, FSChunker, FastChunker, LeapChunker, QuickCdcConfig, QuickChunker,
-    RabinChunker, SeqChunker, SizeParams, SuperChunker, UltraChunker,
+    ChunkerConfig, ChunkerRegistry, QuickCdcConfig, QuickChunker, RegistryError,
 };
 use chunkfs::hashers::{Sha256Hasher, SimpleHasher};
 use chunkfs::{ChunkHash, ChunkerRef, DataContainer, Hasher, IterableDatabase, KB};
@@ -14,33 +12,46 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(ValueEnum, Deserialize, Debug, Copy, Clone)]
+#[derive(ValueEnum, Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
 #[serde(rename_all(deserialize = "kebab-case"))]
 enum SeqOperationMode {
     Increasing,
     Decreasing,
 }
 
-impl From<SeqOperationMode> for OperationMode {
-    fn from(value: SeqOperationMode) -> Self {
-        match value {
-            SeqOperationMode::Increasing => OperationMode::Increasing,
-            SeqOperationMode::Decreasing => OperationMode::Decreasing,
-        }
-    }
+fn chunker_help() -> String {
+    format!(
+        "Chunking algorithm validated via ChunkerRegistry (available: {})",
+        ChunkerRegistry::list().join(", ")
+    )
 }
 
-#[derive(ValueEnum, Deserialize, Debug, Copy, Clone, PartialEq)]
-#[serde(rename_all(deserialize = "kebab-case"))]
-enum CliChunker {
-    Super,
-    Rabin,
-    Seq,
-    Ultra,
-    Leap,
-    FixedSize,
-    Fast,
-    Quick,
+fn resolve_chunker_name(args: &CliArgs) -> io::Result<&str> {
+    if args.chunker == "seq" {
+        let mode = args.seq_mode.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SeqCDC requires 'seq-mode' set to 'increasing' or 'decreasing' \
+                 (or pass '--chunker seq-inc' / '--chunker seq-dec')",
+            )
+        })?;
+        return Ok(match mode {
+            SeqOperationMode::Increasing => "seq-inc",
+            SeqOperationMode::Decreasing => "seq-dec",
+        });
+    }
+
+    if args.seq_mode.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "'--seq-mode' can only be used with '--chunker seq' (got '--chunker {}')",
+                args.chunker
+            ),
+        ));
+    }
+
+    Ok(args.chunker.as_str())
 }
 
 fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
@@ -53,36 +64,35 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         let message = format!("invalid chunk sizes (in bytes): {error}");
         io::Error::new(io::ErrorKind::InvalidInput, message)
     })?;
-    let params = SizeParams::from(sizes);
 
-    let chunker = match args.chunker {
-        CliChunker::Super => SuperChunker::new(params).into(),
-        CliChunker::Rabin => RabinChunker::new(params).into(),
-        CliChunker::Seq => {
-            let mode = args.seq_mode.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "SeqCDC requires 'seq-mode' set to 'increasing' or 'decreasing'",
-                )
-            })?;
-            SeqChunker::new(mode.into(), params, seq::Config::default()).into()
+    let registry_name = resolve_chunker_name(args)?;
+    let chunker = ChunkerRegistry::get(registry_name, sizes).map_err(|err| match err {
+        RegistryError::UnknownChunker(name) => io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "unknown chunker '{name}'; available chunkers: {}",
+                ChunkerRegistry::list().join(", ")
+            ),
+        ),
+        RegistryError::InvalidConfig(error) => io::Error::new(io::ErrorKind::InvalidInput, error),
+    })?;
+
+    if registry_name == "quick"
+        && (args.quick_jump.is_some()
+            || args.quick_normalization != default_quick_normalization()
+            || args.quick_no_duplicate_jumps)
+    {
+        let mut config = QuickCdcConfig::new(sizes);
+        if let Some(jump) = args.quick_jump {
+            config.skip_bytes = bytes(jump)?;
         }
-        CliChunker::Ultra => UltraChunker::new(params).into(),
-        CliChunker::Leap => LeapChunker::new(params).into(),
-        CliChunker::FixedSize => FSChunker::new(params.min).into(),
-        CliChunker::Fast => FastChunker::new(params).into(),
-        CliChunker::Quick => {
-            let mut config = QuickCdcConfig::new(sizes);
-            if let Some(jump) = args.quick_jump {
-                config.skip_bytes = bytes(jump)?;
-            }
-            config.normalization_bits = args.quick_normalization;
-            config.duplicate_jumps = !args.quick_no_duplicate_jumps;
-            QuickChunker::new(config)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
-                .into()
-        }
-    };
+        config.normalization_bits = args.quick_normalization;
+        config.duplicate_jumps = !args.quick_no_duplicate_jumps;
+        return Ok(QuickChunker::new(config)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
+            .into());
+    }
+
     Ok(chunker)
 }
 
@@ -142,9 +152,9 @@ struct CliArgs {
     #[arg(long)]
     hasher: CliHasher,
 
-    /// Chunking algorithm
-    #[arg(long)]
-    chunker: CliChunker,
+    /// Chunking algorithm name
+    #[arg(long, value_name = "NAME", help = chunker_help())]
+    chunker: String,
 
     /// QuickCDC minimum jump size in KB; zero disables this jump
     #[arg(long)]
@@ -161,8 +171,9 @@ struct CliArgs {
     #[serde(default)]
     quick_no_duplicate_jumps: bool,
 
-    /// Mode of operation for SeqCDC algorithm
+    /// Mode of operation for SeqCDC algorithm (required with '--chunker seq'; or use 'seq-inc'/'seq-dec')
     #[arg(long, required_if_eq("chunker", "seq"), value_name = "MODE")]
+    #[serde(default, alias = "seq_mode")]
     seq_mode: Option<SeqOperationMode>,
 
     /// Minimum chunk size (in KB)
@@ -259,7 +270,10 @@ impl Cli {
     }
 
     fn parse_cli_args(&self) -> io::Result<()> {
-        let args = self.args.as_ref().unwrap();
+        let Some(args) = self.args.as_ref() else {
+            let msg = "Missing CLI arguments: provide --config <PATH> or chunking options";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
+        };
         let commands = &self.commands;
 
         if !args.report_path.is_dir() {
@@ -329,7 +343,7 @@ impl Cli {
                 let dataset = measurement_dataset(dataset_path, dataset_name)?;
 
                 let mut distributions = Vec::with_capacity(*count);
-                let adjustment = adjustment.unwrap_or_else(|| 1000);
+                let adjustment = adjustment.unwrap_or(1000);
 
                 let mut measurements = Vec::with_capacity(*count);
 
