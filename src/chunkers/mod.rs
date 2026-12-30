@@ -21,6 +21,12 @@ pub mod seq;
 mod supercdc;
 mod ultra;
 
+/// The new-chunker template is compiled only in test builds: it stays out of
+/// the library API and `cargo build`, while `cargo test` runs its example
+/// tests that encode the pitfalls from the module documentation.
+#[cfg(test)]
+mod _template;
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
