@@ -56,9 +56,12 @@ fn get_chunker(args: &CliArgs) -> io::Result<ChunkerRef> {
         CliChunker::Super => SuperChunker::new(params).into(),
         CliChunker::Rabin => RabinChunker::new(params).into(),
         CliChunker::Seq => {
-            let mode = args
-                .seq_mode
-                .expect("SeqCDC selected but 'seq-mode' parameter is missing");
+            let mode = args.seq_mode.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "SeqCDC requires 'seq-mode' set to 'increasing' or 'decreasing'",
+                )
+            })?;
             SeqChunker::new(mode.into(), params, seq::Config::default()).into()
         }
         CliChunker::Ultra => UltraChunker::new(params).into(),
